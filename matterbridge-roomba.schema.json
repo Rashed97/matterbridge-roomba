@@ -31,7 +31,7 @@
     },
     "applyDiscoveredRooms": {
       "title": "Save discovered rooms to config",
-      "description": "Toggle on and Confirm after running discovery mode (clean each room once from the iRobot app). Snapshots the captured regions into each device's rooms/pmapId/userPmapvId. Rename rooms afterwards in the Devices section. Toggle is auto-reset.",
+      "description": "Toggle on and Confirm to snapshot the rooms captured since plugin start into each device's rooms/pmapId/userPmapvId. Room capture is ALWAYS on — just clean each room once from the iRobot app first (no discoverRooms toggle or restart needed). Runs immediately on Confirm (ignore the 'restart required' banner for this) and also at next startup if it was left pending. A snackbar reports the outcome; rename rooms afterwards in the Devices section, then restart to expose them to Matter. Toggle is auto-reset.",
       "type": "boolean",
       "default": false
     },
@@ -107,7 +107,7 @@
             "type": "string"
           },
           "discoverRooms": {
-            "description": "When true, the plugin logs a copy-paste-ready config block whenever a room-based clean command is observed. See ONBOARDING.md for the step-by-step flow. Turn off after you have filled in rooms/pmapId/userPmapvId.",
+            "description": "Verbose room-discovery LOGGING. Room capture itself is always on — this only adds a log line per observed mission showing which region id belongs to which room (clean rooms one at a time from the iRobot app to identify them). Takes effect immediately on Confirm, no restart needed. Turn off once your rooms are named.",
             "type": "boolean",
             "default": false
           },

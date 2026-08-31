@@ -4,6 +4,54 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.2] — 2026-06-02
+
+Room-discovery workflow overhaul. Fixes the "toggles revert / Save does
+nothing" quirks reported against the matterbridge 3.9.x config lifecycle,
+and removes every unnecessary restart from the room-onboarding flow.
+
+### Fixed
+
+- **Config mutations could silently revert across restarts.** The platform
+  captured its own `config` alias at construction time, but matterbridge's
+  frontend Confirm flow *replaces* `platform.config` with a fresh object on
+  every save, and matterbridge re-writes `platform.config` to disk after
+  every plugin start. Once the two references diverged, our mutations
+  (saved rooms, one-shot toggle resets) landed on the object matterbridge
+  no longer persisted — and the post-start write-back clobbered them.
+  The platform now always operates through matterbridge's live reference
+  (getter over `this.config`), so there is exactly one config object.
+- **"Save discovered rooms to config" did nothing for cloud-auto-added
+  robots.** Robots added automatically from cloud credentials lived only in
+  a local array inside `onStart` — the persistent `devices` list stayed
+  empty, so the save action warned "no devices configured" (visible only in
+  the log) and returned. `onStart` now persists the effective device list
+  (auto-added robots included, `_resolvedFromCloud` marker stripped), and
+  the save action additionally synthesizes an entry from the live
+  connection if one is still missing.
+- **One-shot toggles pending at startup were never processed.** The
+  frontend flags every config save "restart required", so users routinely
+  restarted right after flipping "Save discovered rooms" — and the pending
+  `applyDiscoveredRooms: true` sat in the config unprocessed forever.
+  One-shot actions now run from BOTH `onConfigChanged` (live saves) and
+  the end of `onConfigure` (pending at startup).
+
+### Changed
+
+- **Room capture no longer involves restarts.** Capture was always passive
+  (the `discoverRooms` flag only gates logging) — the flow and docs now
+  reflect that: clean rooms from the iRobot app → click Save → rename →
+  one final restart to expose the rooms to Matter. The `discoverRooms`
+  logging toggle itself now takes effect immediately on Confirm (listeners
+  check the live config at event time instead of being attached only when
+  the flag was set at startup).
+- **One-shot actions now give frontend feedback.** "Save discovered rooms"
+  and failure cases push a snackbar to the matterbridge UI (success / "no
+  rooms captured yet — run a room clean first" / error) instead of logging
+  only, so the button no longer appears to do nothing.
+- Schema descriptions for `discoverRooms` / `applyDiscoveredRooms` and
+  ONBOARDING.md Part 2 rewritten for the new flow.
+
 ## [1.7.1] — 2026-05-30
 
 Compatibility + correctness fix for Matter event firing. **Recommended for
@@ -314,6 +362,7 @@ workaround.
 Initial implementation. Exposes a single Roomba as a Matter RVC device with
 basic clean / pause / resume / dock commands and operational-state mapping.
 
+[1.7.2]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.2
 [1.7.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.1
 [1.7.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.0
 [1.6.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.6.0

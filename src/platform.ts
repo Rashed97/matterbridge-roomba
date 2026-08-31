@@ -54,14 +54,28 @@ interface RoombaPlatformConfig extends PlatformConfig {
 export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
   private readonly connections: Map<string, RoombaConnection> = new Map();
   private readonly roombaDevices: Map<string, RoombaDevice> = new Map();
-  private readonly platformConfig: RoombaPlatformConfig;
   private reconnectTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private reconnectAttempts: Map<string, number> = new Map();
   private shuttingDown = false;
 
   constructor(matterbridge: PlatformMatterbridge, log: AnsiLogger, config: PlatformConfig) {
     super(matterbridge, log, config);
-    this.platformConfig = config as RoombaPlatformConfig;
+  }
+
+  /**
+   * Always view the config through matterbridge's own live reference.
+   *
+   * The frontend Confirm flow REPLACES `platform.config` with a brand-new
+   * object on every save (`pluginManager.saveConfigFromJson`), and
+   * matterbridge writes `platform.config` back to disk after every plugin
+   * start (`saveConfigFromPlugin`). Before v1.7.2 we captured our own alias
+   * in the constructor — after the first frontend save that alias and
+   * matterbridge's reference diverged, so mutations (saved rooms, one-shot
+   * toggle resets) could land on the object matterbridge no longer
+   * persisted. Users saw toggles/rooms silently revert across restarts.
+   */
+  private get platformConfig(): RoombaPlatformConfig {
+    return this.config as RoombaPlatformConfig;
   }
 
   override async onStart(reason?: string): Promise<void> {
@@ -83,6 +97,21 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     // `ipAddress` fields. Happens AFTER cloud onboarding so we can match on BLID
     // (which the cloud lookup resolves first) as well as on name.
     await this.resolveIpAddresses(devices);
+
+    // Persist the EFFECTIVE device list — including robots auto-added from
+    // cloud credentials — back into the config object matterbridge holds.
+    // matterbridge writes `platform.config` to disk right after onStart
+    // returns (pluginManager.saveConfigFromPlugin), so this is what makes
+    // auto-added robots (a) visible in the frontend config editor and
+    // (b) reachable by "Save discovered rooms to config", which previously
+    // reported "no devices configured" because the auto-added entries lived
+    // only in this method's local array. The `_resolvedFromCloud` marker is
+    // runtime-only — strip it before persisting.
+    this.platformConfig.devices = devices.map((d) => {
+      const persisted = { ...d };
+      delete persisted._resolvedFromCloud;
+      return persisted;
+    });
 
     for (const deviceConfig of devices) {
       if (!deviceConfig.blid || !deviceConfig.password) {
@@ -355,20 +384,28 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       this.scheduleReconnect(blid, deviceConfig);
     });
 
-    // Discovery mode: log copy-paste-ready rooms config whenever a new region is seen.
+    // Discovery logging: region capture itself is ALWAYS on (the connection
+    // accumulates discovered maps regardless — that's what "Save discovered
+    // rooms to config" reads). The `discoverRooms` flag only gates the
+    // per-mission log lines that help identify which region id belongs to
+    // which room. Attach the listeners unconditionally and check the CURRENT
+    // config value at event time, so flipping the flag in the frontend takes
+    // effect immediately — no restart round-trip.
+    const label = deviceConfig.name ?? blid;
+    const discoverLoggingEnabled = (): boolean =>
+      this.platformConfig.devices?.find((d) => d.blid === blid)?.discoverRooms ?? deviceConfig.discoverRooms ?? false;
+    connection.on('roomsInMission', (mission: RoomsInMissionPayload) => {
+      if (discoverLoggingEnabled()) this.logMission(label, mission);
+    });
+    connection.on('roomsDiscovered', (maps: DiscoveredMap[]) => {
+      if (discoverLoggingEnabled()) this.logDiscoveredRooms(label, maps);
+    });
     if (deviceConfig.discoverRooms) {
-      const label = deviceConfig.name ?? blid;
       this.log.info(
-        `[${label}] Room discovery mode is ON. ` +
+        `[${label}] Room discovery logging is ON. ` +
           `Clean rooms ONE AT A TIME from the iRobot app — each mission will be logged ` +
           `with its region id and timestamp so you can tell which room is which.`,
       );
-      connection.on('roomsInMission', (mission: RoomsInMissionPayload) => {
-        this.logMission(label, mission);
-      });
-      connection.on('roomsDiscovered', (maps: DiscoveredMap[]) => {
-        this.logDiscoveredRooms(label, maps);
-      });
     }
   }
 
@@ -441,6 +478,14 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
         }
       }
     }
+
+    // Process one-shot action toggles that were already pending in the config
+    // at startup. The frontend flags EVERY config save as "restart required",
+    // so users routinely restart right after flipping a toggle — before
+    // v1.7.2 the toggles were only handled on a live save (onConfigChanged),
+    // and a pending `applyDiscoveredRooms: true` after a restart sat in the
+    // config unprocessed forever, looking like the button "did nothing".
+    await this.processOneShotActions('startup');
   }
 
   /**
@@ -451,26 +496,43 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
    */
   override async onConfigChanged(config: PlatformConfig): Promise<void> {
     this.log.debug('Config changed; checking for pending one-shot actions…');
-    const next = config as RoombaPlatformConfig;
-    // Sync the in-memory config so subsequent operations see fresh values.
-    Object.assign(this.platformConfig, next);
+    // matterbridge (>= 3.7) replaces `platform.config` with the new object
+    // BEFORE invoking this hook, so `this.platformConfig` (a getter over
+    // `this.config`) already views the fresh values. Guard for older cores
+    // that invoke the hook without swapping the reference first.
+    if (this.config !== config) {
+      this.config = config;
+    }
+    await this.processOneShotActions('config save');
+  }
 
+  /**
+   * Run any pending one-shot action toggles, then reset them to false and
+   * re-save so they behave like push-buttons. Called from BOTH onConfigure
+   * (toggles pending at startup, e.g. saved right before a restart) and
+   * onConfigChanged (live frontend saves).
+   */
+  private async processOneShotActions(trigger: string): Promise<void> {
+    const cfg = this.platformConfig;
     let dirty = false;
-    if (next.testCloudLogin) {
+    if (cfg.testCloudLogin) {
+      this.log.info(`Running one-shot action "testCloudLogin" (trigger: ${trigger})…`);
       await this.runTestCloudLogin();
-      next.testCloudLogin = false;
-      this.platformConfig.testCloudLogin = false;
+      cfg.testCloudLogin = false;
       dirty = true;
     }
-    if (next.applyDiscoveredRooms) {
+    if (cfg.applyDiscoveredRooms) {
+      this.log.info(`Running one-shot action "applyDiscoveredRooms" (trigger: ${trigger})…`);
       await this.runApplyDiscoveredRooms();
-      next.applyDiscoveredRooms = false;
-      this.platformConfig.applyDiscoveredRooms = false;
+      cfg.applyDiscoveredRooms = false;
       dirty = true;
     }
     if (dirty) {
       try {
-        this.saveConfig(this.platformConfig);
+        // Re-entrancy note: saveConfig round-trips through matterbridge's
+        // saveConfigFromJson, which calls onConfigChanged again with this
+        // same object — by then the toggles are false, so it's a no-op.
+        this.saveConfig(cfg);
       } catch (err) {
         this.log.warn(`Failed to re-save config after action: ${err}`);
       }
@@ -513,10 +575,46 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
    * persist via `saveConfig`. The user then only needs to rename the rooms they
    * care about — nothing else to edit.
    */
+  /**
+   * Push a snackbar message to the matterbridge frontend when the running
+   * core supports it (>= 3.7.x). Falls back to log-only silently — the log
+   * line is always emitted by the caller anyway. This is what makes the
+   * one-shot actions feel like buttons: without it, "Save discovered rooms"
+   * with nothing captured looked like it did nothing at all.
+   */
+  private notifyUser(message: string, severity: 'info' | 'success' | 'warning' | 'error' = 'info'): void {
+    try {
+      (this as unknown as { wssSendSnackbarMessage?: (msg: string, timeout?: number, severity?: string) => void })
+        .wssSendSnackbarMessage?.(message, 10, severity);
+    } catch {
+      // Frontend not available (e.g. matterbridge < 3.7 or headless) — ignore.
+    }
+  }
+
   private async runApplyDiscoveredRooms(): Promise<void> {
-    const devices = this.platformConfig.devices ?? [];
+    const cfg = this.platformConfig;
+    cfg.devices = cfg.devices ?? [];
+
+    // Belt-and-braces: make sure every live connection has a persistent
+    // config entry to write rooms into. Normally guaranteed since v1.7.2
+    // (onStart persists auto-added robots), but configs written by older
+    // versions can still be device-less here.
+    for (const [blid, connection] of this.connections) {
+      if (!cfg.devices.some((d) => d.blid === blid)) {
+        this.log.info(
+          `Apply discovered rooms: creating a config entry for auto-added robot ` +
+            `"${connection.getDeviceName()}" (blid ${blid}).`,
+        );
+        const persisted = { ...connection.getDeviceConfig() };
+        delete persisted._resolvedFromCloud;
+        cfg.devices.push(persisted);
+      }
+    }
+
+    const devices = cfg.devices;
     if (devices.length === 0) {
-      this.log.warn('Apply discovered rooms: no devices configured.');
+      this.log.warn('Apply discovered rooms: no devices configured and no robots connected.');
+      this.notifyUser('Roomba: no robots connected — nothing to save rooms for.', 'warning');
       return;
     }
 
@@ -526,9 +624,15 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       if (!connection) continue;
       const discovered = connection.getDiscoveredMaps();
       if (discovered.length === 0) {
-        this.log.info(
-          `[${deviceConfig.name ?? deviceConfig.blid}] No rooms discovered yet. ` +
-            `Turn on discoverRooms, clean each room once from the iRobot app (per floor if multi-floor), then click this again.`,
+        this.log.warn(
+          `[${deviceConfig.name ?? deviceConfig.blid}] No rooms captured yet. ` +
+            `Start a clean of one or more rooms from the iRobot app (capture is automatic — ` +
+            `no discoverRooms toggle needed), wait a few seconds, then click this again. ` +
+            `Tip: enable discoverRooms to log which region id belongs to which room.`,
+        );
+        this.notifyUser(
+          `Roomba ${deviceConfig.name ?? ''}: no rooms captured yet — run a room clean from the iRobot app first, then retry.`,
+          'warning',
         );
         continue;
       }
@@ -628,8 +732,13 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       try {
         this.saveConfig(this.platformConfig);
         this.log.info('Config saved. Restart the plugin for room changes to take effect.');
+        this.notifyUser(
+          'Roomba: rooms saved to config. Rename them in the plugin settings, then restart to expose them to Matter.',
+          'success',
+        );
       } catch (err) {
         this.log.error(`Failed to save config: ${err}`);
+        this.notifyUser('Roomba: saving discovered rooms failed — see the log.', 'error');
       }
     }
   }

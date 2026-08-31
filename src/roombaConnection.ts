@@ -1026,4 +1026,14 @@ export class RoombaConnection extends EventEmitter {
   getDeviceName(): string {
     return this.config.name ?? `Roomba ${this.config.blid}`;
   }
+
+  /**
+   * The device config this connection was constructed with (credentials and
+   * IP resolved). Used by the platform to synthesize a persistent config
+   * entry when a robot was auto-added from cloud credentials and the user
+   * saves discovered rooms before the entry ever hit disk.
+   */
+  getDeviceConfig(): RoombaDeviceConfig {
+    return this.config;
+  }
 }

@@ -40,16 +40,17 @@ Roomba stores room / zone names **in the iRobot cloud**, not on the robot. No lo
 
 This plugin automates the capture and offers a one-click **"Save discovered rooms to config"** action.
 
-### 2a. Turn discovery on
+**Room capture is always on** — from the moment the plugin connects, every room-targeted clean the robot performs is captured in memory. You never need a restart for discovery. The only decision is whether you want per-mission log lines to help you identify which region id is which room (step 2a — optional but recommended the first time).
 
-In the Matterbridge frontend, open the plugin's config UI (gear icon) → expand `devices[0]` → flip **`discoverRooms`** to `true` → **Confirm** → restart the plugin.
+### 2a. (Optional) Turn on discovery logging
 
-In the log, you'll see:
+In the Matterbridge frontend, open the plugin's config UI (gear icon) → expand `devices[0]` → flip **`discoverRooms`** to `true` → **Confirm**. It takes effect immediately — you can ignore the "restart required" banner.
+
+In the log (once a mission is observed), you'll see:
 
 ```
-[Rumi] Room discovery mode is ON. Clean rooms ONE AT A TIME from the iRobot app
-       — each mission will be logged with its region id and timestamp so you can tell
-       which room is which.
+[Rumi] Mission "start" at 10:23:45 PM: regions=[3] (NEW: 3). (If you just cleaned
+       a single room in the iRobot app, region 3 = that room.)
 ```
 
 ### 2b. Clean each room from the iRobot app
@@ -65,9 +66,11 @@ In the log, you'll see:
 
 > Shortcut: "Clean My Home" visits every room in one mission — the plugin captures all regions at once.
 
+> Captures accumulate **since the plugin last started**. If you restarted Matterbridge after cleaning, run one more room clean before saving (the robot's most recent mission is usually re-captured automatically on connect).
+
 ### 2c. Save discoveries to config
 
-In the Matterbridge frontend, open the plugin's config UI → flip **`Save discovered rooms to config`** to `true` → **Confirm**. (The toggle auto-resets after processing.)
+In the Matterbridge frontend, open the plugin's config UI → flip **`Save discovered rooms to config`** to `true` → **Confirm**. (The toggle auto-resets after processing; the action runs immediately — you can ignore the "restart required" banner. A snackbar confirms how many rooms were saved, or warns if nothing has been captured yet.)
 
 The plugin writes `rooms[]` (or `maps[]` + `rooms[]` for multi-floor — see Part 3) back to your config:
 
@@ -87,9 +90,9 @@ Open the plugin config UI again, expand each room in the `rooms` array, and chan
 
 (Case-insensitive; `-`/`_`/space tolerated.)
 
-### 2e. Turn discovery off, restart
+### 2e. Restart to expose the rooms
 
-Flip **`discoverRooms`** back to `false`, **Confirm**, restart the plugin. Your rooms show up in Apple Home / Google Home / wherever, with the right names and icons.
+Restart the plugin (this is the one restart the flow actually needs — Matter's `SupportedAreas` list is fixed at endpoint construction). Optionally flip **`discoverRooms`** back to `false` first to quiet the logs. Your rooms show up in Apple Home / Google Home / wherever, with the right names and icons.
 
 After this: "Hey Siri, tell Rumi to clean the kitchen" works.
 
