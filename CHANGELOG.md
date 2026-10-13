@@ -47,11 +47,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   next update instead of being deduped away.
 - `updateMatterState` failures were logged at debug (i.e. invisible). They
   now log at warn, once per distinct message.
+- **Stale "Fully operational" text inside error events.** matter.js patches
+  struct attributes rather than replacing them, so writing
+  `{ errorStateId: DustBinFull }` kept matterbridge's seeded
+  `errorStateDetails: 'Fully operational'` — and the `OperationalError`
+  event for a full bin read "Dust bin full / Fully operational".
+  `errorCodeToMatterError` now returns the optional text fields as explicit
+  `undefined`, which a matter.js patch treats as delete.
 
 ### Added
 
 - `test/stateMapping.test.ts` — phase/cycle → OperationalState / RunMode
-  table, including the regressions above.
+  table and the error-code mapping, including the regressions above.
 
 ## [1.7.2] — 2026-06-02
 

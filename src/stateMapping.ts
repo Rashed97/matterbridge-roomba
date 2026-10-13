@@ -110,6 +110,24 @@ export function errorCodeToMatterError(
   errorCode: number,
   opts: { binFull?: boolean; tankEmpty?: boolean } = {},
 ): RvcOperationalState.ErrorStateStruct {
+  // matter.js PATCHES struct-valued attributes rather than replacing them, so
+  // writing `{ errorStateId: 67 }` keeps whatever `errorStateDetails` was
+  // there before. matterbridge seeds the cluster with 'Fully operational',
+  // which then rode along inside a DustBinFull OperationalError event
+  // ("Dust bin full / Fully operational"). In a matter.js patch an explicit
+  // `undefined` deletes the optional field, so always clear both — they're
+  // only permitted for manufacturer-specific ids (>= 128) anyway.
+  return {
+    ...mapErrorCode(errorCode, opts),
+    errorStateLabel: undefined,
+    errorStateDetails: undefined,
+  };
+}
+
+function mapErrorCode(
+  errorCode: number,
+  opts: { binFull?: boolean; tankEmpty?: boolean },
+): RvcOperationalState.ErrorStateStruct {
   // "No Matter error code" → fall through to the augmentation below so we can
   // surface bin/tank signals that Roomba reports orthogonally to `error`.
   if (errorCode === 0) {
