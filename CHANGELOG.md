@@ -4,6 +4,55 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.3] — 2026-10-13
+
+"Send to dock" and mission-lifecycle fixes, from a day of live runs on a j5+.
+
+### Fixed
+
+- **"Send to dock" halted the robot in place.** Apple Home sends Pause, then
+  GoHome. Our handler sent `stop()` before `dock()` (added in v1.1.1 to
+  pre-empt a resume-at-dock loop) — but `stop()` *cancels* the mission, and
+  the firmware only honours `dock` against a paused mission, so the dock
+  command was ignored and the robot sat where it was (`cycle=none
+  phase=stop`, never `hmUsrDock`). The handler now pauses if needed, waits
+  for the robot to confirm the pause, then docks — and guards against the
+  resume loop by sending `stop()` only once the robot reports it has
+  reached the dock with the mission still paused. If the robot is already
+  on the dock with a mission in progress, it just ends the mission.
+- **Mission "completed" mid-mission.** The lifecycle was keyed on
+  `running` → `!running`, which also happens on every pause and every trip
+  home — a Skip in the iRobot app (`phase=hmMidMsn`) or the final return
+  (`hmPostMsn`) fired `OperationCompletion`, pushed `SeekingCharger`, and
+  flipped `RvcRunMode` to Idle while the robot was still working (two
+  completion events per mission, with split durations). Mission state is now
+  keyed on the robot's own mission signal, `cleanMissionStatus.cycle`
+  (`clean` → `none`): RunMode stays `Cleaning` through pauses, recharges
+  and the return home; OperationalState carries the phase; completion fires
+  exactly once, when the mission actually ends.
+- **Idle on the floor reported as "Docked".** `cycle=none phase=stop` (a
+  cancelled mission, or the robot stopped via its button) fell through to
+  `Docked`. It is now `Stopped`. On the dock with a mission still in
+  progress (just started, or recharging mid-mission) is `Charging`, and
+  bin-full only becomes an Error once the robot has settled on the dock.
+- **Stale rooms shown for button-started missions.** A mission started from
+  the robot's button or the iRobot app kept displaying the previous
+  Matter-initiated mission's `currentArea` / per-area progress. Externally
+  started missions now clear them.
+- **Controller-side writes raced our dedupe cache.** matterbridge's
+  RvcOperationalState server writes `operationalState` / `currentMode`
+  itself right after the pause / resume / goHome handlers (Paused+Idle,
+  Running+Cleaning, Docked+Idle). The plugin's last-pushed cache is now
+  invalidated in those handlers so the robot's real state re-asserts on the
+  next update instead of being deduped away.
+- `updateMatterState` failures were logged at debug (i.e. invisible). They
+  now log at warn, once per distinct message.
+
+### Added
+
+- `test/stateMapping.test.ts` — phase/cycle → OperationalState / RunMode
+  table, including the regressions above.
+
 ## [1.7.2] — 2026-06-02
 
 Room-discovery workflow overhaul. Fixes the "toggles revert / Save does
@@ -362,6 +411,7 @@ workaround.
 Initial implementation. Exposes a single Roomba as a Matter RVC device with
 basic clean / pause / resume / dock commands and operational-state mapping.
 
+[1.7.3]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.3
 [1.7.2]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.2
 [1.7.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.1
 [1.7.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.0

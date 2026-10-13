@@ -29,9 +29,14 @@ export const CLEAN_MODE_QUICK = 6; // Eco boost + One pass
  * cleaning so controllers show the right run-mode pill.
  */
 export function statusToRunMode(status: RoombaStatus): number {
-  if (status.running) {
-    return status.cycle === 'train' ? RUN_MODE_MAPPING : RUN_MODE_CLEANING;
-  }
+  if (status.cycle === 'train') return RUN_MODE_MAPPING;
+  // RunMode reflects what the user asked for and stays Cleaning for the whole
+  // mission — through pauses, mid-mission trips home to recharge or after a
+  // Skip (`hmMidMsn`), and the final return to the dock (`hmPostMsn`).
+  // OperationalState carries the moment-to-moment phase. Keying this on
+  // `running` instead used to flip the controller's "Cleaning" affordance
+  // off every time the robot paused or headed home mid-mission.
+  if (status.missionInProgress) return RUN_MODE_CLEANING;
   return RUN_MODE_IDLE;
 }
 
@@ -56,18 +61,31 @@ export function statusToOperationalState(status: RoombaStatus): number {
   if (status.docking) {
     return RvcOperationalState.OperationalState.SeekingCharger;
   }
-  // Once the robot has settled, surface the bin-full signal as an error so
-  // controllers highlight that the user needs to empty it.
+  if (status.charging) {
+    // On the dock. While a mission is still in progress (mid-mission recharge,
+    // or a mission that has just been started from the dock) the robot is
+    // Charging, not Docked, and bin-full waits until the mission is over.
+    if (status.missionInProgress) {
+      return RvcOperationalState.OperationalState.Charging;
+    }
+    // Settled on the dock: surface bin-full as an error so controllers
+    // highlight that the user needs to empty it.
+    if (status.binFull) {
+      return RvcOperationalState.OperationalState.Error;
+    }
+    return status.batteryLevel >= 100
+      ? RvcOperationalState.OperationalState.Docked
+      : RvcOperationalState.OperationalState.Charging;
+  }
   if (status.binFull) {
     return RvcOperationalState.OperationalState.Error;
   }
-  if (status.charging) {
-    if (status.batteryLevel >= 100) {
-      return RvcOperationalState.OperationalState.Docked;
-    }
-    return RvcOperationalState.OperationalState.Charging;
-  }
-  return RvcOperationalState.OperationalState.Docked;
+  // Not running, not paused, not heading home, not on the dock: the robot is
+  // idle ON THE FLOOR (`phase=stop` with no mission) — e.g. a cancelled
+  // mission left it where it was, or the user hit the physical button. This
+  // used to fall through to Docked, which told controllers the robot was home
+  // while it sat in the middle of the room.
+  return RvcOperationalState.OperationalState.Stopped;
 }
 
 /**

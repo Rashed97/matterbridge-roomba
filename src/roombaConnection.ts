@@ -363,6 +363,16 @@ export interface RoombaStatus {
   docking: boolean;
   paused: boolean;
   stuck: boolean;
+  /**
+   * A mission is in progress: `cleanMissionStatus.cycle` is anything other
+   * than `none` (or `evac`). This is the ONLY reliable "mission active"
+   * signal Roomba exposes — it stays set through pauses (`phase=stop`),
+   * mid-mission trips home to recharge or after a Skip (`hmMidMsn`), and the
+   * final return (`hmPostMsn`), and flips to `none` only once the mission is
+   * truly over (docked, or cancelled). `running` alone is NOT a mission
+   * signal: it drops on every pause and every trip home.
+   */
+  missionInProgress: boolean;
   batteryLevel: number;
   binFull: boolean;
   tankLevel: number;
@@ -810,7 +820,12 @@ export class RoombaConnection extends EventEmitter {
     const running = phase === 'run';
     const charging = phase === 'charge' || phase === 'recharge';
     const docking = phase === 'hmUsrDock' || phase === 'hmMidMsn' || phase === 'hmPostMsn';
-    const paused = !running && cycle === 'clean' && phase === 'stop';
+    // `evac` is the dock emptying the bin — not a cleaning mission.
+    const missionInProgress = cycle !== 'none' && cycle !== 'evac';
+    // Paused = mission in progress but the robot is stopped (phase 'stop').
+    // Without a mission, phase 'stop' means "idle on the floor" — see
+    // statusToOperationalState.
+    const paused = !running && missionInProgress && phase === 'stop';
     const stuck = phase === 'stuck';
 
     return {
@@ -819,6 +834,7 @@ export class RoombaConnection extends EventEmitter {
       docking,
       paused,
       stuck,
+      missionInProgress,
       batteryLevel: s.batPct ?? 0,
       binFull: s.bin?.full ?? false,
       tankLevel: s.tankLvl ?? 0,

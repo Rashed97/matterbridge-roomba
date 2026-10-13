@@ -856,6 +856,7 @@ export class RoombaDevice {
     // RvcOperationalState: pause, resume, goHome
     this.device.addCommandHandler('pause', async () => {
       this.log.info('Pause requested');
+      this.invalidatePushedModeState();
       try {
         await this.connection.pause();
       } catch (err) {
@@ -865,6 +866,11 @@ export class RoombaDevice {
 
     this.device.addCommandHandler('resume', async () => {
       this.log.info('Resume requested');
+      this.invalidatePushedModeState();
+      // A resume means the user wants the mission back; a stale "stop once
+      // docked" from an earlier goHome must not kill it when the robot passes
+      // through the dock.
+      this.stopOnceDocked = false;
       try {
         await this.connection.resume();
       } catch (err) {
@@ -874,24 +880,38 @@ export class RoombaDevice {
 
     this.device.addCommandHandler('goHome', async () => {
       this.log.info('Go home requested');
+      this.invalidatePushedModeState();
       try {
-        // Some Roomba firmwares auto-resume a paused mission when the robot reaches
-        // the dock — it bounces off, completes, redocks, loops. Sending `stop()`
-        // first cancels the active/paused mission so the subsequent `dock()` results
-        // in a clean single-dock with no mission to resume.
+        // The firmware only honours `dock` against a PAUSED mission. Sending
+        // `stop()` first (what we did up to v1.7.2 to pre-empt the resume-at-
+        // dock loop) cancels the mission, so the following `dock()` has nothing
+        // to return from and is ignored — the robot just halts where it is.
+        // Observed on a j5+ (24.29.x): pause → stop → dock ⇒ `cycle=none
+        // phase=stop`, never `hmUsrDock`. So: pause if needed, then dock, and
+        // deal with the resume loop by stopping once the robot is actually on
+        // the dock (see `stopOnceDocked` in updateMatterState).
         const status = this.connection.getStatus();
-        if (status.running || status.paused) {
-          this.log.debug('goHome: mission active, stopping before dock');
-          try {
-            await this.connection.stop();
-          } catch (err) {
-            this.log.debug(`goHome: stop() returned ${err}; continuing to dock anyway`);
-          }
-          // Brief settle time so the robot processes the stop before we tell it to dock.
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (status.charging && status.missionInProgress) {
+          // Already on the dock with a paused/just-started mission: nothing to
+          // drive home. End the mission so it can't auto-resume.
+          this.log.debug('goHome: already docked with a mission in progress; stopping the mission');
+          await this.connection.stop();
+          return;
         }
+        if (status.running) {
+          this.log.debug('goHome: mission running, pausing before dock');
+          await this.connection.pause();
+          // Wait for the robot to confirm the pause (phase=stop) before docking;
+          // a dock sent while still `run` is dropped by the firmware. Bounded.
+          const deadline = Date.now() + 4_000;
+          while (Date.now() < deadline && this.connection.getStatus().running) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
+        }
+        this.stopOnceDocked = status.missionInProgress;
         await this.connection.dock();
       } catch (err) {
+        this.stopOnceDocked = false;
         this.log.warn(`Failed to dock: ${err}`);
       }
     });
@@ -990,6 +1010,10 @@ export class RoombaDevice {
    * `selectedAreas`. Called when the controller transitions RvcRunMode -> Cleaning.
    */
   private async startCleaning(): Promise<void> {
+    // This mission is ours: keep the per-area progress we're about to seed,
+    // and drop any pending "stop once docked" from an earlier goHome.
+    this.missionStartedByUs = true;
+    this.stopOnceDocked = false;
     // Gate against tool-mismatch: swappable robots can't do Mop with the bin
     // installed or Vacuum with the mop reservoir installed. Throw early so the
     // user sees a helpful message in the log and Matter's RvcOperationalState
@@ -1420,6 +1444,32 @@ export class RoombaDevice {
   /** Tracks whether the robot was running on the previous state update so we can detect the running→idle transition. */
   private wasActive = false;
   /**
+   * Armed by the goHome handler: once the robot reports it has reached the
+   * dock with the (paused) mission still in progress, send `stop()` so the
+   * firmware can't auto-resume the mission and bounce back off the dock —
+   * the "dock loop" we used to pre-empt by stopping BEFORE docking (which,
+   * it turns out, cancels the mission so the dock command is ignored and the
+   * robot halts in place). Cleared on mission end or when a new clean starts.
+   */
+  private stopOnceDocked = false;
+  /** True when the current mission was dispatched by this plugin (startCleaning). */
+  private missionStartedByUs = false;
+  /** Last updateMatterState failure, so a persistent failure logs once at warn, not every 2s. */
+  private lastUpdateErrorMessage: string | undefined;
+
+  /**
+   * matterbridge's RvcOperationalState server optimistically writes
+   * `operationalState` / `RvcRunMode.currentMode` itself right after our
+   * pause / resume / goHome handlers return (Paused+Idle, Running+Cleaning,
+   * Docked+Idle). Our `lastPushed` dedupe cache doesn't see those writes, so
+   * forget what we last pushed — the next robot state update then re-asserts
+   * the truth even if it equals our previous value.
+   */
+  private invalidatePushedModeState(): void {
+    this.lastPushed.opState = undefined;
+    this.lastPushed.runMode = undefined;
+  }
+  /**
    * Mission-level state carried across state updates so we can synthesize a
    * single `OperationCompletion` event at the running→idle edge with the total
    * elapsed time. Matter 1.4 §7.5.7.2 — this event lets Apple Home (iOS 18.4+)
@@ -1511,16 +1561,42 @@ export class RoombaDevice {
       // race against Apple Home's `selectAreas` (which arrives before `changeToMode`
       // while the robot is still docked) and clear the selection out from under it,
       // causing the mission to fall back to a whole-home clean.
-      const isActive = status.running || status.paused;
+      // "Active" means the mission is in progress (cycle != none) — NOT
+      // `running || paused`. Running drops on every pause and every trip home
+      // (hmMidMsn after a Skip or to recharge, hmPostMsn on the final return),
+      // and keying the lifecycle on it fired OperationCompletion in the middle
+      // of missions (twice per mission on a j5+) and flipped RunMode to Idle
+      // while the robot was still working.
+      const isActive = status.missionInProgress;
+
+      // goHome follow-through: the robot is back on the dock but the mission
+      // is still in progress (paused at the dock). End it now so the firmware
+      // can't auto-resume and drive off again.
+      if (this.stopOnceDocked && status.charging && status.missionInProgress) {
+        this.stopOnceDocked = false;
+        this.log.info('Robot reached the dock with the mission still paused; stopping it to prevent auto-resume');
+        this.connection.stop().catch((err) => this.log.warn(`stop() after dock failed: ${err}`));
+      }
 
       // Mission lifecycle tracking — used for OperationCompletion event firing
-      // at the running→idle transition. We want the ELAPSED time of the whole
-      // mission, not just the current running stretch, so start the timer on
-      // the first running edge and only reset at mission end.
-      if (!this.missionActive && status.running) {
+      // at the mission-end edge. We want the ELAPSED time of the whole mission
+      // (pauses and recharges included), so start the timer when the mission
+      // begins and only reset at mission end.
+      if (!this.missionActive && isActive) {
         this.missionActive = true;
         this.missionStartTs = Date.now();
         this.missionLastError = 0;
+        if (!this.missionStartedByUs) {
+          // Started from the robot's button or the iRobot app: whatever room
+          // selection / progress we were showing belongs to a previous Matter-
+          // initiated mission and would be plain wrong for this one.
+          this.log.info('Mission started outside Matter (button / iRobot app); clearing stale per-area progress');
+          this.missionProgress = [];
+          this.flushProgress();
+          this.setCurrentArea(null);
+          this.missionStartMs = undefined;
+          this.missionStartSqft = undefined;
+        }
       }
       if (this.missionActive && status.errorCode !== 0) {
         // Latch any error we see during the mission — the final state might
@@ -1563,6 +1639,8 @@ export class RoombaDevice {
           this.finalizeMissionProgress(errored);
           this.missionActive = false;
           this.missionLastError = 0;
+          this.missionStartedByUs = false;
+          this.stopOnceDocked = false;
         }
 
         if (this.lastPushed.currentArea !== null) {
@@ -1586,7 +1664,15 @@ export class RoombaDevice {
       }
       this.wasActive = isActive;
     } catch (err) {
-      this.log.debug(`Error updating Matter state: ${err}`);
+      // A failure here means controllers stop seeing the robot's state. Surface
+      // it at warn — once per distinct message, since this runs every ~2s.
+      const message = `Error updating Matter state: ${err}`;
+      if (message !== this.lastUpdateErrorMessage) {
+        this.lastUpdateErrorMessage = message;
+        this.log.warn(message);
+      } else {
+        this.log.debug(message);
+      }
     }
   }
 
