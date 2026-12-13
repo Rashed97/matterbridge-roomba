@@ -790,7 +790,12 @@ export class RoombaDevice {
           this.log.info('Starting mapping / training run');
           await this.connection.train();
         } else if (newMode === RUN_MODE_IDLE) {
-          await this.connection.stop();
+          if (this.family === 'combo') {
+            // stop() strands a combo robot wherever it is; send it home instead.
+            await this.dispatchGoHome();
+          } else {
+            await this.connection.stop();
+          }
         }
       } catch (err) {
         this.log.warn(`Failed to change run mode: ${err}`);
@@ -875,25 +880,89 @@ export class RoombaDevice {
     this.device.addCommandHandler('goHome', async () => {
       this.log.info('Go home requested');
       try {
-        // Some Roomba firmwares auto-resume a paused mission when the robot reaches
-        // the dock — it bounces off, completes, redocks, loops. Sending `stop()`
-        // first cancels the active/paused mission so the subsequent `dock()` results
-        // in a clean single-dock with no mission to resume.
-        const status = this.connection.getStatus();
-        if (status.running || status.paused) {
-          this.log.debug('goHome: mission active, stopping before dock');
-          try {
-            await this.connection.stop();
-          } catch (err) {
-            this.log.debug(`goHome: stop() returned ${err}; continuing to dock anyway`);
-          }
-          // Brief settle time so the robot processes the stop before we tell it to dock.
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (this.family === 'combo') {
+          await this.dispatchGoHome();
+        } else {
+          await this.dispatchStopThenDock();
         }
-        await this.connection.dock();
       } catch (err) {
         this.log.warn(`Failed to dock: ${err}`);
       }
+    });
+  }
+
+  /**
+   * Some Roomba firmwares auto-resume a paused mission when the robot reaches
+   * the dock — it bounces off, completes, redocks, loops. Sending `stop()`
+   * first cancels the active/paused mission so the subsequent `dock()` results
+   * in a clean single-dock with no mission to resume.
+   */
+  private async dispatchStopThenDock(): Promise<void> {
+    const status = this.connection.getStatus();
+    if (status.running || status.paused) {
+      this.log.debug('goHome: mission active, stopping before dock');
+      try {
+        await this.connection.stop();
+      } catch (err) {
+        this.log.debug(`goHome: stop() returned ${err}; continuing to dock anyway`);
+      }
+      // Brief settle time so the robot processes the stop before we tell it to dock.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    await this.connection.dock();
+  }
+
+  /**
+   * Combo-family docking. Sends the robot back to its dock without sending
+   * `stop()` first: on combo firmware `stop()` ends the mission and the
+   * following `dock()` leaves the robot stranded. A paused or idle off-dock robot is sent `dock()`
+   * directly; an actively running robot is paused first, and `dock()` is sent
+   * once it has left the `run` phase.
+   */
+  private async dispatchGoHome(): Promise<void> {
+    const status = this.connection.getStatus();
+    if (status.docked || status.docking) {
+      this.log.debug(`goHome: robot already ${status.docked ? 'docked' : 'docking'}`);
+      return;
+    }
+    if (status.running) {
+      this.log.debug('goHome: pausing active run before docking');
+      await this.connection.pause();
+      await this.waitUntilNotRunning(10_000);
+      const latest = this.connection.getStatus();
+      if (latest.docked || latest.docking) {
+        return;
+      }
+    }
+    await this.connection.dock();
+  }
+
+  private waitUntilNotRunning(timeoutMs: number): Promise<void> {
+    if (!this.connection.getStatus().running) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timeout);
+        this.connection.off('stateUpdate', onStateUpdate);
+        this.connection.off('disconnected', onDisconnect);
+      };
+      const onStateUpdate = (status: RoombaStatus) => {
+        if (!status.running) {
+          cleanup();
+          resolve();
+        }
+      };
+      const onDisconnect = () => {
+        cleanup();
+        reject(new Error('Roomba disconnected while waiting to pause before docking'));
+      };
+      const timeout = setTimeout(() => {
+        cleanup();
+        reject(new Error(`Timed out after ${timeoutMs}ms waiting for Roomba to pause before docking`));
+      }, timeoutMs);
+      this.connection.on('stateUpdate', onStateUpdate);
+      this.connection.on('disconnected', onDisconnect);
     });
   }
 

@@ -360,7 +360,10 @@ export interface RoombaInstalledTool {
 export interface RoombaStatus {
   running: boolean;
   charging: boolean;
+  /** On the dock: charging, recharging mid-mission, or evacuating the bin. */
+  docked: boolean;
   docking: boolean;
+  /** Stopped mid-mission (any active cycle), as opposed to idle off-dock. */
   paused: boolean;
   stuck: boolean;
   batteryLevel: number;
@@ -378,6 +381,56 @@ export interface RoombaStatus {
   avgMissionMin: number;
   /** Live-state tool detection used to gate Vacuum vs Mop clean modes. */
   installedTool: RoombaInstalledTool;
+}
+
+/**
+ * Derive the currently-installed cleaning tool from raw MQTT state.
+ */
+export function robotStateToInstalledTool(s: RobotState): RoombaInstalledTool {
+  const binInstalled = s.bin?.present !== false; // missing field defaults to "present"
+  const mopInstalled =
+    (typeof s.tankLvl === 'number' && s.tankLvl >= 0 && s.bin?.present === false) ||
+    s.mopReady?.tankPresent === true ||
+    (s.detectedPad !== undefined && s.detectedPad !== 'invalid');
+  const padFaulted = s.detectedPad === 'invalid';
+  return { binInstalled, mopInstalled, padFaulted };
+}
+
+/**
+ * Convert raw MQTT robot state into a `RoombaStatus`. `fallbackName` is used
+ * when the robot hasn't reported its own name.
+ */
+export function robotStateToStatus(s: RobotState, fallbackName: string): RoombaStatus {
+  const phase = s.cleanMissionStatus?.phase ?? 'charge';
+  const cycle = s.cleanMissionStatus?.cycle ?? 'none';
+  const errorCode = s.cleanMissionStatus?.error ?? 0;
+
+  const running = phase === 'run';
+  const charging = phase === 'charge' || phase === 'recharge';
+  const docked = charging || phase === 'evac';
+  const docking = phase === 'hmUsrDock' || phase === 'hmMidMsn' || phase === 'hmPostMsn';
+  const paused = !running && cycle !== 'none' && phase === 'stop';
+  const stuck = phase === 'stuck';
+
+  return {
+    running,
+    charging,
+    docked,
+    docking,
+    paused,
+    stuck,
+    batteryLevel: s.batPct ?? 0,
+    binFull: s.bin?.full ?? false,
+    tankLevel: s.tankLvl ?? 0,
+    phase,
+    errorCode,
+    cycle,
+    name: s.name ?? fallbackName,
+    missionSqft: s.cleanMissionStatus?.sqft ?? 0,
+    missionElapsedMin: s.cleanMissionStatus?.mssnM ?? 0,
+    avgMissionMin: s.bbmssn?.aMssnM ?? 0,
+    installedTool: robotStateToInstalledTool(s),
+  };
 }
 
 export class RoombaConnection extends EventEmitter {
@@ -791,52 +844,20 @@ export class RoombaConnection extends EventEmitter {
    * the mop reservoir) and to detect pad faults on combo units.
    */
   getInstalledTool(): RoombaInstalledTool {
-    const s = this.latestState;
-    const binInstalled = s.bin?.present !== false; // missing field defaults to "present"
-    const mopInstalled =
-      (typeof s.tankLvl === 'number' && s.tankLvl >= 0 && s.bin?.present === false) ||
-      s.mopReady?.tankPresent === true ||
-      (s.detectedPad !== undefined && s.detectedPad !== 'invalid');
-    const padFaulted = s.detectedPad === 'invalid';
-    return { binInstalled, mopInstalled, padFaulted };
+    return robotStateToInstalledTool(this.latestState);
   }
 
   getStatus(): RoombaStatus {
-    const s = this.latestState;
-    const phase = s.cleanMissionStatus?.phase ?? 'charge';
-    const cycle = s.cleanMissionStatus?.cycle ?? 'none';
-    const errorCode = s.cleanMissionStatus?.error ?? 0;
+    return robotStateToStatus(this.latestState, this.config.name ?? `Roomba ${this.config.blid}`);
+  }
 
-    const running = phase === 'run';
-    const charging = phase === 'charge' || phase === 'recharge';
-    const docking = phase === 'hmUsrDock' || phase === 'hmMidMsn' || phase === 'hmPostMsn';
-    const paused = !running && cycle === 'clean' && phase === 'stop';
-    const stuck = phase === 'stuck';
-
-    return {
-      running,
-      charging,
-      docking,
-      paused,
-      stuck,
-      batteryLevel: s.batPct ?? 0,
-      binFull: s.bin?.full ?? false,
-      tankLevel: s.tankLvl ?? 0,
-      phase,
-      errorCode,
-      cycle,
-      name: s.name ?? this.config.name ?? `Roomba ${this.config.blid}`,
-      missionSqft: s.cleanMissionStatus?.sqft ?? 0,
-      missionElapsedMin: s.cleanMissionStatus?.mssnM ?? 0,
-      avgMissionMin: s.bbmssn?.aMssnM ?? 0,
-      installedTool: this.getInstalledTool(),
-    };
+  private getDesiredPollingInterval(status: RoombaStatus): number {
+    return status.running || status.docking || status.paused ? this.activeRefreshMs : this.idleRefreshMs;
   }
 
   private startPolling(): void {
     this.stopPolling();
-    const status = this.getStatus();
-    const interval = status.running || status.docking ? this.activeRefreshMs : this.idleRefreshMs;
+    const interval = this.getDesiredPollingInterval(this.getStatus());
     this.refreshTimer = setInterval(() => {
       this.refreshState();
     }, interval);
@@ -857,8 +878,7 @@ export class RoombaConnection extends EventEmitter {
       this.emit('stateUpdate', this.getStatus());
 
       // Adjust polling rate based on activity
-      const status = this.getStatus();
-      const desiredInterval = status.running || status.docking ? this.activeRefreshMs : this.idleRefreshMs;
+      const desiredInterval = this.getDesiredPollingInterval(this.getStatus());
       if (this.refreshTimer) {
         this.stopPolling();
         this.refreshTimer = setInterval(() => this.refreshState(), desiredInterval);
