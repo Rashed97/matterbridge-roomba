@@ -29,7 +29,9 @@ export const CLEAN_MODE_QUICK = 6; // Eco boost + One pass
  * cleaning so controllers show the right run-mode pill.
  */
 export function statusToRunMode(status: RoombaStatus): number {
-  if (status.running) {
+  // Keep RunMode in Cleaning (or Mapping) while paused so Matter controllers
+  // preserve the active mission and expose resume / goHome controls.
+  if (status.running || status.paused) {
     return status.cycle === 'train' ? RUN_MODE_MAPPING : RUN_MODE_CLEANING;
   }
   return RUN_MODE_IDLE;
@@ -61,13 +63,13 @@ export function statusToOperationalState(status: RoombaStatus): number {
   if (status.binFull) {
     return RvcOperationalState.OperationalState.Error;
   }
-  if (status.charging) {
-    if (status.batteryLevel >= 100) {
-      return RvcOperationalState.OperationalState.Docked;
+  if (status.docked) {
+    if (status.charging && status.batteryLevel < 100) {
+      return RvcOperationalState.OperationalState.Charging;
     }
-    return RvcOperationalState.OperationalState.Charging;
+    return RvcOperationalState.OperationalState.Docked;
   }
-  return RvcOperationalState.OperationalState.Docked;
+  return RvcOperationalState.OperationalState.Stopped;
 }
 
 /**
