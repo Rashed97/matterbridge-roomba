@@ -360,7 +360,10 @@ export interface RoombaInstalledTool {
 export interface RoombaStatus {
   running: boolean;
   charging: boolean;
+  /** On the dock: charging, recharging mid-mission, or evacuating the bin. */
+  docked: boolean;
   docking: boolean;
+  /** Stopped mid-mission (any active cycle), as opposed to idle off-dock. */
   paused: boolean;
   stuck: boolean;
   batteryLevel: number;
@@ -404,13 +407,15 @@ export function robotStateToStatus(s: RobotState, fallbackName: string): RoombaS
 
   const running = phase === 'run';
   const charging = phase === 'charge' || phase === 'recharge';
+  const docked = charging || phase === 'evac';
   const docking = phase === 'hmUsrDock' || phase === 'hmMidMsn' || phase === 'hmPostMsn';
-  const paused = !running && cycle === 'clean' && phase === 'stop';
+  const paused = !running && cycle !== 'none' && phase === 'stop';
   const stuck = phase === 'stuck';
 
   return {
     running,
     charging,
+    docked,
     docking,
     paused,
     stuck,
@@ -846,10 +851,13 @@ export class RoombaConnection extends EventEmitter {
     return robotStateToStatus(this.latestState, this.config.name ?? `Roomba ${this.config.blid}`);
   }
 
+  private getDesiredPollingInterval(status: RoombaStatus): number {
+    return status.running || status.docking || status.paused ? this.activeRefreshMs : this.idleRefreshMs;
+  }
+
   private startPolling(): void {
     this.stopPolling();
-    const status = this.getStatus();
-    const interval = status.running || status.docking ? this.activeRefreshMs : this.idleRefreshMs;
+    const interval = this.getDesiredPollingInterval(this.getStatus());
     this.refreshTimer = setInterval(() => {
       this.refreshState();
     }, interval);
@@ -870,8 +878,7 @@ export class RoombaConnection extends EventEmitter {
       this.emit('stateUpdate', this.getStatus());
 
       // Adjust polling rate based on activity
-      const status = this.getStatus();
-      const desiredInterval = status.running || status.docking ? this.activeRefreshMs : this.idleRefreshMs;
+      const desiredInterval = this.getDesiredPollingInterval(this.getStatus());
       if (this.refreshTimer) {
         this.stopPolling();
         this.refreshTimer = setInterval(() => this.refreshState(), desiredInterval);
