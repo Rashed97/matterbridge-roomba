@@ -93,7 +93,7 @@ To retrieve `blid` / `password` without sharing iRobot credentials, run `npx @ka
 | `RvcCleanMode.Vacuum` | mode picker | default robot behavior |
 | `RvcCleanMode.DeepClean` | mode picker | two-pass + carpet boost |
 | `RvcCleanMode.Mop` | mode picker (mop-capable only) | gated on installed tool |
-| `RvcCleanMode.VacuumThenMop` | mode picker (Combo models) | Roomba Combo native behavior |
+| `RvcCleanMode` Vacuum & Mop | mode picker (Combo models) | Roomba Combo native behavior |
 | `RvcOperationalState.Pause` | pause button | `pause()` |
 | `RvcOperationalState.Resume` | play button | `resume()` |
 | `RvcOperationalState.GoHome` | "Send to Dock" | `stop()` then `dock()` (prevents dock-loop) |
