@@ -6,10 +6,6 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
-  # Nightly run against the Matterbridge `dev` tag so we catch upstream
-  # breakage early (the `dev` job is `continue-on-error`, see below).
-  schedule:
-    - cron: '17 6 * * *'
 
 jobs:
   build:
