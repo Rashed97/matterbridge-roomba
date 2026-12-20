@@ -28,7 +28,7 @@ If you prefer a single pairing code for all your Matterbridge plugins and accept
 2. Open the Matterbridge frontend (`http://<matterbridge-host>:8283`).
 3. You'll see a new device tile per robot (e.g. `Rumi`) with a QR-code icon. Click it.
 4. In Apple Home / Google Home / etc., add a new accessory and scan the QR.
-5. After commissioning, the accessory detail panel should show vendor `iRobot`, model (e.g. `j517020`), and firmware (e.g. `amethyst+24.29.3+…`). If it shows `Matterbridge 3.7.4` instead, remove the accessory and re-pair — HomeKit caches metadata at pairing time.
+5. After commissioning, the accessory detail panel should show vendor `iRobot`, model (e.g. `j517020`), and firmware (e.g. `amethyst+24.29.3+…`). If it shows a Matterbridge version (e.g. `3.7.4`) instead, update Matterbridge to 3.10.0 or newer, then remove the accessory and re-pair — HomeKit caches metadata at pairing time.
 
 > **During commissioning** Apple Home labels the device "Matter Accessory" because we use the CSA test VendorID (`0xfff1`). This is a CSA-certification thing, not a bug. After commissioning, the accessory shows `iRobot` correctly.
 

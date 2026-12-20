@@ -152,7 +152,7 @@ Full JSON schema in [`matterbridge-roomba.schema.json`](./matterbridge-roomba.sc
 
 - **"Connection failed with cipher TLS_AES_256_GCM_SHA384"** — expected on first attempt; the plugin auto-rotates to `AES128-SHA256` which older Roombas accept.
 - **"Roomba … went offline"** — the robot only permits **one** local MQTT connection. Close the iRobot app on your phone, and disable Home Assistant's `roomba` integration if you have it enabled.
-- **Firmware shows "3.7.4" in Apple Home** — Matterbridge stamps its own version on the root node; the plugin overrides it but HomeKit caches the value at pairing. Remove + re-pair the accessory to refresh.
+- **Firmware shows the Matterbridge version (e.g. "3.7.4") in Apple Home** — Matterbridge older than 3.10.0 stamps its own version and the host kernel on the root node. Update Matterbridge to 3.10.0 or newer, which passes the robot's own firmware/hardware through; then remove + re-pair the accessory, because HomeKit caches these values at pairing.
 - **"Could not find a cloud robot matching …"** — the robot's name in your iRobot app doesn't match the `name` in config (case-insensitive). Rename in iRobot or update config.
 - **Robot keeps re-undocking after you hit "Send to Dock"** — fixed in v1.1.1. The plugin now sends `stop()` before `dock()` to cancel any paused mission (the trigger for the loop).
 - **Room-targeted cleans fall back to whole-home** — means `pmapId` / `userPmapvId` aren't set, or a `regionId` in config is missing. Re-run discovery.
