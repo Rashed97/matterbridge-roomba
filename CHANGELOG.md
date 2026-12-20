@@ -4,6 +4,70 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] — 2026-12-19
+
+Room setup overhaul: rooms come from the iRobot app with their real names,
+stay in sync, and every room edit applies without a restart.
+
+### Added
+
+- **Cloud room sync.** With `cloud.email` / `cloud.password` set, the plugin
+  reads each robot's maps from the iRobot cloud at startup
+  (`GET /v1/<blid>/pmaps`, AWS SigV4-signed with the session credentials
+  from `/v2/login`) and fills in `rooms[]` / `maps[]` with the names, floors
+  and room types from the iRobot app — no cleaning rooms one by one. Zones
+  come through too. New top-level `cloudRoomSync` (default on) turns it off.
+- **Your edits survive syncs.** Each room and map records the name the
+  iRobot app uses (`cloudName`, read-only in the UI). A name you changed in
+  the plugin is kept; a rename made in the iRobot app flows through. Room
+  type, floor and hidden state are always kept, and area ids are stable.
+  Rooms deleted in the iRobot app are removed (logged); hand-made rooms
+  without a `regionId` are left alone. Old placeholder names
+  (`Room 3 (rename me)`) are replaced by the real name on the first sync.
+- **Map-change detection.** The plugin re-syncs when the robot runs a clean
+  on a map version or map it hasn't seen (e.g. after splitting or merging
+  rooms in the iRobot app), when the robot rejects a room clean with error
+  224 (stale map), or on demand with the new one-shot **Refresh rooms from
+  iRobot app now** (`refreshCloudRooms`). Automatic re-syncs are rate-limited
+  to one per robot per 10 minutes.
+- **Live room updates.** Renaming, retyping or hiding a room in the config
+  UI, a cloud re-sync, and "Save rooms captured from cleans" all push the
+  new room list to Matter controllers immediately (one atomic ServiceArea
+  update). During a clean the update waits for the clean to finish. If the
+  live update is refused, a snackbar asks for a restart.
+- **Hide rooms.** New per-room `enabled` (**Show in Home apps**). Hidden
+  rooms stay in the config — so a sync doesn't bring them back — but are
+  not offered to controllers. All hidden → the single "Everywhere" area.
+- **Room type dropdown** in the config UI, with readable labels. Types are
+  filled in from the iRobot app's room type (`living_room`, `dining_room`,
+  …) or guessed from the room name ("Master Bath" → Primary bathroom).
+  Older spellings (`Living`, `RecRoom`) are rewritten to the canonical
+  value at startup; unknown values (and `null`) are cleared with a warning.
+
+### Changed
+
+- **Local room capture (no iRobot account) is easier to name.** Captures
+  are kept across restarts (plugin storage), and placeholders say how to
+  identify the room: `Room 3 (cleaned alone Dec 19 14:02)` for a room that
+  was the only one in a clean, `Room 4 (first seen …, with other rooms)`
+  otherwise. Re-saving updates placeholders but never renames a room you
+  named, and never drops configured rooms that weren't re-captured. The
+  button is now labelled **Save rooms captured from cleans**.
+- Generated room fields (`areaId`, `regionId`, `regionType`, `cloudName`,
+  `source`) and map ids are read-only in the config UI.
+- The iRobot cloud login is reused for the whole run (re-login on expiry).
+  A login that fails on credentials or a captcha is not retried until the
+  credentials change, so a wrong password can't lock the account.
+- `discoverRooms` logging now prints a one-line summary of captured regions
+  instead of a JSON block to paste.
+
+### Fixed
+
+- Two rooms on different floors with the same region id, or a room and a
+  zone with the same id, no longer collide on one Matter area id.
+- Duplicate room or map names no longer make matter.js reject the room
+  list (duplicates get a ` (2)` suffix in the controller).
+
 ## [1.7.3] — 2026-10-13
 
 "Send to dock" and mission-lifecycle fixes, from a day of live runs on a j5+.
@@ -418,6 +482,7 @@ workaround.
 Initial implementation. Exposes a single Roomba as a Matter RVC device with
 basic clean / pause / resume / dock commands and operational-state mapping.
 
+[1.8.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.0
 [1.7.3]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.3
 [1.7.2]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.2
 [1.7.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.1

@@ -28,51 +28,178 @@ export interface ServiceAreaMap {
 }
 
 /**
- * Matter Area namespace tag values (spec §7.19.12.4.15). Unknown types fall back
- * to null so the user-supplied room name still shows — controllers just don't
- * get an icon suggestion.
+ * Matter Area namespace tag values (spec §7.19.12.4.15), keyed by the canonical
+ * room-type name the plugin writes into config (`rooms[].type`). The schema's
+ * dropdown is generated from the same list, so keep the two in step.
  */
-const AREA_TAG_BY_NAME: Record<string, number> = {
-  bathroom: 0x06,
-  bedroom: 0x07,
-  breakfastroom: 0x0a,
-  cellar: 0x0c,
-  closet: 0x0e,
-  dining: 0x15,
-  familyroom: 0x1d,
-  foyer: 0x1e,
-  gameroom: 0x21,
-  garage: 0x22,
-  guestbathroom: 0x26,
-  guestbedroom: 0x27,
-  guestroom: 0x29,
-  gym: 0x2a,
-  hallway: 0x2b,
-  kidsroom: 0x2d,
-  kitchen: 0x2f,
-  laundry: 0x31,
-  library: 0x33,
-  living: 0x34,
-  livingroom: 0x34,
-  lounge: 0x35,
-  mudroom: 0x36,
-  office: 0x38,
-  pantry: 0x3b,
-  patio: 0x3e,
-  playroom: 0x3f,
-  primarybathroom: 0x42,
-  primarybedroom: 0x43,
-  recroom: 0x46,
-  recreationroom: 0x46,
-  staircase: 0x52,
-  storageroom: 0x54,
-  study: 0x56,
-  sunroom: 0x57,
+export const AREA_TYPES: ReadonlyArray<readonly [name: string, tag: number]> = [
+  ['Bathroom', 0x06],
+  ['Bedroom', 0x07],
+  ['BreakfastRoom', 0x0a],
+  ['Cellar', 0x0c],
+  ['Closet', 0x0e],
+  ['Dining', 0x15],
+  ['FamilyRoom', 0x1d],
+  ['Foyer', 0x1e],
+  ['GameRoom', 0x21],
+  ['Garage', 0x22],
+  ['GuestBathroom', 0x26],
+  ['GuestBedroom', 0x27],
+  ['GuestRoom', 0x29],
+  ['Gym', 0x2a],
+  ['Hallway', 0x2b],
+  ['Kidsroom', 0x2d],
+  ['Kitchen', 0x2f],
+  ['Laundry', 0x31],
+  ['Library', 0x33],
+  ['LivingRoom', 0x34],
+  ['Lounge', 0x35],
+  ['Mudroom', 0x36],
+  ['Office', 0x38],
+  ['Pantry', 0x3b],
+  ['Patio', 0x3e],
+  ['Playroom', 0x3f],
+  ['PrimaryBathroom', 0x42],
+  ['PrimaryBedroom', 0x43],
+  ['RecreationRoom', 0x46],
+  ['Staircase', 0x52],
+  ['StorageRoom', 0x54],
+  ['Study', 0x56],
+  ['SunRoom', 0x57],
+];
+
+const TAG_BY_CANONICAL = new Map(AREA_TYPES.map(([name, tag]) => [name, tag]));
+
+/**
+ * Extra spellings that resolve to a canonical type: older config values
+ * (`Living`, `RecRoom`), iRobot cloud `region_type` values (`living_room`,
+ * `dining_room`, `master_bedroom`, …) and common synonyms. Keys are normalized
+ * (lowercase, no spaces/underscores/dashes).
+ */
+const AREA_TYPE_ALIASES: Record<string, string> = {
+  bath: 'Bathroom',
+  restroom: 'Bathroom',
+  washroom: 'Bathroom',
+  powderroom: 'Bathroom',
+  toilet: 'Bathroom',
+  wc: 'Bathroom',
+  basement: 'Cellar',
+  diningroom: 'Dining',
+  den: 'FamilyRoom',
+  entry: 'Foyer',
+  entryway: 'Foyer',
+  entrance: 'Foyer',
+  hall: 'Hallway',
+  corridor: 'Hallway',
+  kidsroom: 'Kidsroom',
+  kidroom: 'Kidsroom',
+  childrensroom: 'Kidsroom',
+  nursery: 'Kidsroom',
+  laundryroom: 'Laundry',
+  utilityroom: 'Laundry',
+  utility: 'Laundry',
+  living: 'LivingRoom',
+  sittingroom: 'LivingRoom',
+  mainbedroom: 'PrimaryBedroom',
+  masterbedroom: 'PrimaryBedroom',
+  primarybath: 'PrimaryBathroom',
+  masterbath: 'PrimaryBathroom',
+  masterbathroom: 'PrimaryBathroom',
+  ensuite: 'PrimaryBathroom',
+  guestbath: 'GuestBathroom',
+  recroom: 'RecreationRoom',
+  stairs: 'Staircase',
+  stairway: 'Staircase',
+  storage: 'StorageRoom',
+  sunporch: 'SunRoom',
+  workroom: 'Office',
+  homeoffice: 'Office',
 };
 
+const normalize = (s: string): string => s.toLowerCase().replace(/[\s_\-'’]/g, '');
+
+const CANONICAL_BY_NORMALIZED = new Map<string, string>([
+  ...AREA_TYPES.map(([name]) => [normalize(name), name] as [string, string]),
+  ...Object.entries(AREA_TYPE_ALIASES),
+]);
+
+/**
+ * Resolve any accepted spelling of a room type (config value, cloud
+ * `region_type`, alias) to its canonical name, or undefined if unknown.
+ */
+export function canonicalAreaType(type: string | undefined | null): string | undefined {
+  if (!type) return undefined;
+  return CANONICAL_BY_NORMALIZED.get(normalize(type));
+}
+
+/**
+ * Keyword fallbacks for guessing a room type from a free-text room NAME
+ * ("Kids Bedroom 2", "Downstairs Bath"). Ordered most-specific first, since
+ * the first keyword contained in the name wins.
+ */
+const NAME_KEYWORDS: ReadonlyArray<readonly [keyword: string, type: string]> = [
+  ['primarybed', 'PrimaryBedroom'],
+  ['masterbed', 'PrimaryBedroom'],
+  ['primarybath', 'PrimaryBathroom'],
+  ['masterbath', 'PrimaryBathroom'],
+  ['guestbed', 'GuestBedroom'],
+  ['guestbath', 'GuestBathroom'],
+  ['breakfast', 'BreakfastRoom'],
+  ['kitchen', 'Kitchen'],
+  ['nursery', 'Kidsroom'],
+  ['kid', 'Kidsroom'],
+  ['playroom', 'Playroom'],
+  ['bath', 'Bathroom'],
+  ['powder', 'Bathroom'],
+  ['bed', 'Bedroom'],
+  ['living', 'LivingRoom'],
+  ['family', 'FamilyRoom'],
+  ['dining', 'Dining'],
+  ['office', 'Office'],
+  ['study', 'Study'],
+  ['library', 'Library'],
+  ['laundry', 'Laundry'],
+  ['mudroom', 'Mudroom'],
+  ['foyer', 'Foyer'],
+  ['entry', 'Foyer'],
+  ['hall', 'Hallway'],
+  ['stair', 'Staircase'],
+  ['garage', 'Garage'],
+  ['closet', 'Closet'],
+  ['pantry', 'Pantry'],
+  ['basement', 'Cellar'],
+  ['cellar', 'Cellar'],
+  ['gym', 'Gym'],
+  ['sunroom', 'SunRoom'],
+  ['lounge', 'Lounge'],
+  ['patio', 'Patio'],
+];
+
+/**
+ * Best-effort room type for a room: an explicit type wins, then an exact
+ * match of the name ("Kitchen"), then the first keyword found in the name.
+ */
+export function inferAreaType(explicitType: string | undefined | null, name: string | undefined): string | undefined {
+  const explicit = canonicalAreaType(explicitType);
+  if (explicit) return explicit;
+  if (!name) return undefined;
+  const exact = canonicalAreaType(name);
+  if (exact) return exact;
+  const n = normalize(name);
+  for (const [keyword, type] of NAME_KEYWORDS) {
+    if (n.includes(keyword)) return type;
+  }
+  return undefined;
+}
+
 export function resolveAreaTypeId(type: string | undefined): number | null {
-  if (!type) return null;
-  return AREA_TAG_BY_NAME[type.toLowerCase().replace(/[\s_-]/g, '')] ?? null;
+  const canonical = canonicalAreaType(type);
+  return canonical ? (TAG_BY_CANONICAL.get(canonical) ?? null) : null;
+}
+
+/** A room is exposed to Matter unless the user switched it off. */
+export function isRoomEnabled(room: Pick<RoombaRoomConfig, 'enabled'>): boolean {
+  return room.enabled !== false;
 }
 
 /**
@@ -106,11 +233,16 @@ export function buildSupportedAreas(
   rooms: RoombaRoomConfig[] | undefined,
   maps: RoombaMapConfig[] | undefined,
 ): ServiceAreaArea[] {
-  if (!rooms || rooms.length === 0) return [EVERYWHERE_AREA];
+  const exposed = (rooms ?? []).filter(isRoomEnabled);
+  if (exposed.length === 0) return [EVERYWHERE_AREA];
   const hasMaps = maps && maps.length > 0;
   const defaultMapId = hasMaps ? maps![0].mapId : null;
   const validMapIds = new Set(maps?.map((m) => m.mapId));
-  return rooms.map((room) => {
+  // matter.js rejects two areas on the same map with identical AreaInfo, which
+  // two rooms with the same name, type and floor would produce. Suffix
+  // duplicates so a naming clash can't take the whole device down.
+  const namesSeen = new Map<string, number>();
+  return exposed.map((room) => {
     let mapId: number | null;
     if (!hasMaps) {
       mapId = null;
@@ -119,12 +251,17 @@ export function buildSupportedAreas(
     } else {
       mapId = defaultMapId;
     }
+    const baseName = (room.name || `Room ${room.regionId ?? room.areaId}`).slice(0, 64);
+    const key = `${mapId}|${baseName.toLowerCase()}`;
+    const seen = namesSeen.get(key) ?? 0;
+    namesSeen.set(key, seen + 1);
+    const locationName = seen === 0 ? baseName : `${baseName.slice(0, 58)} (${seen + 1})`;
     return {
       areaId: room.areaId,
       mapId,
       areaInfo: {
         locationInfo: {
-          locationName: room.name,
+          locationName,
           floorNumber: room.floor ?? 0,
           areaType: resolveAreaTypeId(room.type),
         },
@@ -140,8 +277,12 @@ export function buildSupportedAreas(
  */
 export function buildSupportedMaps(maps: RoombaMapConfig[] | undefined): ServiceAreaMap[] {
   if (!maps || maps.length === 0) return [];
-  return maps.map((m) => ({
-    mapId: m.mapId,
-    name: m.name.slice(0, 64),
-  }));
+  // Map names must be unique too (matter.js validates it).
+  const seen = new Map<string, number>();
+  return maps.map((m) => {
+    const base = (m.name || `Map ${m.mapId}`).slice(0, 64);
+    const n = seen.get(base.toLowerCase()) ?? 0;
+    seen.set(base.toLowerCase(), n + 1);
+    return { mapId: m.mapId, name: n === 0 ? base : `${base.slice(0, 58)} (${n + 1})` };
+  });
 }

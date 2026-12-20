@@ -74,6 +74,9 @@
  * the flow from @karlvr/dorita980 because it's only exposed as a CLI.
  */
 
+import { createHash, createHmac } from 'node:crypto';
+import type { CloudMap, CloudRegion } from './roomSync.js';
+
 export interface RoombaCloudCredentials {
   /** iRobot account email. */
   email: string;
@@ -116,7 +119,11 @@ export type RoombaCloudErrorKind =
   | 'gigya_other'
   | 'irobot_login_failed'
   | 'network'
-  | 'unexpected_response';
+  | 'unexpected_response'
+  /** The signed API call was refused (session expired or not authorised). */
+  | 'auth_expired'
+  /** iRobot is rate-limiting this account; back off, don't retry immediately. */
+  | 'rate_limited';
 
 export class RoombaCloudError extends Error {
   public readonly kind: RoombaCloudErrorKind;
@@ -141,6 +148,8 @@ const DISCOVERY_BASE = 'https://disc-prod.iot.irobotapi.com/v1/discover/endpoint
 const FALLBACK_GIGYA_DATACENTER = 'us1.gigya.com';
 const FALLBACK_GIGYA_API_KEY = '3_rWtvxmUKwgOzu3AUPTMLnM46lj-LxURGflmu5PcE_sGptTbD-wMeshVbLvYpq01K';
 const FALLBACK_IROBOT_HTTP_BASE = 'https://unauth2.prod.iot.irobotapi.com';
+const FALLBACK_IROBOT_HTTP_BASE_AUTH = 'https://auth2.prod.iot.irobotapi.com';
+const FALLBACK_AWS_REGION = 'us-east-1';
 const DEFAULT_COUNTRY_CODE = 'US';
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -179,6 +188,15 @@ interface IRobotRobotEntry {
 
 interface IRobotLoginResponse {
   robots?: Record<string, IRobotRobotEntry>;
+  /** Temporary AWS credentials for the SigV4-signed REST API (pmaps etc.). */
+  credentials?: {
+    AccessKeyId?: string;
+    SecretKey?: string;
+    SessionToken?: string;
+    /** "<aws-region>:<uuid>" — the region part is the SigV4 signing region. */
+    CognitoId?: string;
+    Expiration?: string | number;
+  };
   access_token?: string;
   id_token?: string;
 }
@@ -221,6 +239,7 @@ async function discoverEndpoints(countryCode: string): Promise<{
   gigyaApiKey: string;
   gigyaDatacenter: string;
   iRobotHttpBase: string;
+  iRobotHttpBaseAuth: string;
 }> {
   const url = `${DISCOVERY_BASE}?country_code=${encodeURIComponent(countryCode)}`;
   const { status, body } = await fetchJson<DiscoveryResponse>(url, {
@@ -249,8 +268,20 @@ async function discoverEndpoints(countryCode: string): Promise<{
   if (!iRobotHttpBase) {
     iRobotHttpBase = FALLBACK_IROBOT_HTTP_BASE;
   }
+  let iRobotHttpBaseAuth = body.httpBaseAuth;
+  if (!iRobotHttpBaseAuth && body.current_deployment && body.deployments) {
+    iRobotHttpBaseAuth = body.deployments[body.current_deployment]?.httpBaseAuth;
+  }
+  if (!iRobotHttpBaseAuth) {
+    iRobotHttpBaseAuth = FALLBACK_IROBOT_HTTP_BASE_AUTH;
+  }
 
-  return { gigyaApiKey, gigyaDatacenter, iRobotHttpBase: iRobotHttpBase.replace(/\/+$/, '') };
+  return {
+    gigyaApiKey,
+    gigyaDatacenter,
+    iRobotHttpBase: iRobotHttpBase.replace(/\/+$/, ''),
+    iRobotHttpBaseAuth: iRobotHttpBaseAuth.replace(/\/+$/, ''),
+  };
 }
 
 // --- Step 2: Gigya login -----------------------------------------------------
@@ -366,19 +397,28 @@ async function iRobotLogin(
   return body;
 }
 
-// --- Public entry point ------------------------------------------------------
+// --- Public entry points -----------------------------------------------------
+
+/** A logged-in iRobot cloud session: the account's robots plus API credentials. */
+export interface RoombaCloudSession {
+  robots: RoombaCloudRobot[];
+  /** Base URL for SigV4-signed API calls (e.g. https://auth2.prod.iot.irobotapi.com). */
+  httpBaseAuth: string;
+  awsRegion: string;
+  aws?: { accessKeyId: string; secretKey: string; sessionToken?: string };
+  /** When the AWS credentials expire (ms since epoch); ~1 hour after login. */
+  expiresAt: number;
+}
 
 /**
- * Log in to the iRobot cloud and enumerate the account's robots.
+ * Log in to the iRobot cloud: discovery → Gigya → /v2/login.
  *
  * - Invalid credentials -> throws `RoombaCloudError` with kind `gigya_invalid_credentials`.
  * - Captcha required    -> throws `RoombaCloudError` with kind `gigya_captcha_required`.
  * - Network failure     -> throws `RoombaCloudError` with kind `network`.
- * - Account has no robots -> resolves with `[]`.
+ * - Account has no robots -> resolves with `robots: []`.
  */
-export async function getRoombaCloudCredentials(
-  input: RoombaCloudCredentials,
-): Promise<RoombaCloudRobot[]> {
+export async function loginRoombaCloud(input: RoombaCloudCredentials): Promise<RoombaCloudSession> {
   const email = input.email?.trim();
   const password = input.password;
   if (!email || !password) {
@@ -390,12 +430,14 @@ export async function getRoombaCloudCredentials(
   let gigyaApiKey: string;
   let gigyaDatacenter: string;
   let iRobotHttpBase: string;
+  let iRobotHttpBaseAuth: string;
   if (input.gigyaApiKeyOverride) {
     gigyaApiKey = input.gigyaApiKeyOverride;
     gigyaDatacenter = FALLBACK_GIGYA_DATACENTER;
     iRobotHttpBase = FALLBACK_IROBOT_HTTP_BASE;
+    iRobotHttpBaseAuth = FALLBACK_IROBOT_HTTP_BASE_AUTH;
   } else {
-    ({ gigyaApiKey, gigyaDatacenter, iRobotHttpBase } = await discoverEndpoints(countryCode));
+    ({ gigyaApiKey, gigyaDatacenter, iRobotHttpBase, iRobotHttpBaseAuth } = await discoverEndpoints(countryCode));
   }
 
   // Step 2: Gigya login.
@@ -404,14 +446,13 @@ export async function getRoombaCloudCredentials(
   // Step 3: iRobot /v2/login.
   const loginBody = await iRobotLogin(iRobotHttpBase, gigyaSession);
 
-  const robotsMap = loginBody.robots ?? {};
-  const result: RoombaCloudRobot[] = [];
-  for (const [blid, entry] of Object.entries(robotsMap)) {
+  const robots: RoombaCloudRobot[] = [];
+  for (const [blid, entry] of Object.entries(loginBody.robots ?? {})) {
     if (!entry || !entry.password) {
       // Skip entries that don't have a local password — robot isn't paired.
       continue;
     }
-    result.push({
+    robots.push({
       blid,
       password: entry.password,
       name: entry.name ?? blid,
@@ -420,5 +461,204 @@ export async function getRoombaCloudCredentials(
       // ip intentionally omitted; caller performs LAN discovery.
     });
   }
-  return result;
+
+  const c = loginBody.credentials;
+  const aws =
+    c?.AccessKeyId && c.SecretKey ? { accessKeyId: c.AccessKeyId, secretKey: c.SecretKey, sessionToken: c.SessionToken } : undefined;
+  const awsRegion = c?.CognitoId?.includes(':') ? c.CognitoId.split(':')[0] : FALLBACK_AWS_REGION;
+  const parsedExpiry = typeof c?.Expiration === 'number' ? c.Expiration * (c.Expiration < 1e12 ? 1000 : 1) : Date.parse(c?.Expiration ?? '');
+  // Refresh a few minutes early; default to 50 minutes if the expiry is missing.
+  const expiresAt = (Number.isFinite(parsedExpiry) ? parsedExpiry : Date.now() + 55 * 60_000) - 5 * 60_000;
+
+  return { robots, httpBaseAuth: iRobotHttpBaseAuth, awsRegion, aws, expiresAt };
+}
+
+/**
+ * Log in to the iRobot cloud and enumerate the account's robots.
+ * Thin wrapper over `loginRoombaCloud` for callers that only need credentials.
+ */
+export async function getRoombaCloudCredentials(input: RoombaCloudCredentials): Promise<RoombaCloudRobot[]> {
+  return (await loginRoombaCloud(input)).robots;
+}
+
+// --- AWS SigV4 ------------------------------------------------------------------
+
+const rfc3986 = (s: string): string =>
+  encodeURIComponent(s).replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+const sha256Hex = (data: string): string => createHash('sha256').update(data, 'utf8').digest('hex');
+const hmac = (key: Buffer | string, data: string): Buffer => createHmac('sha256', key).update(data, 'utf8').digest();
+
+/**
+ * Build AWS Signature Version 4 headers for a body-less GET request.
+ * Exported for tests (checked against AWS's published `get-vanilla` vector).
+ */
+export function signAwsGet(opts: {
+  url: string;
+  region: string;
+  service: string;
+  accessKeyId: string;
+  secretKey: string;
+  sessionToken?: string;
+  date?: Date;
+}): Record<string, string> {
+  const u = new URL(opts.url);
+  const amzDate = (opts.date ?? new Date()).toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const dateStamp = amzDate.slice(0, 8);
+
+  const canonicalUri = u.pathname
+    .split('/')
+    .map((seg) => rfc3986(decodeURIComponent(seg)))
+    .join('/') || '/';
+  const canonicalQuery = [...u.searchParams.entries()]
+    .map(([k, v]) => [rfc3986(k), rfc3986(v)] as const)
+    .sort(([a, av], [b, bv]) => (a === b ? (av < bv ? -1 : 1) : a < b ? -1 : 1))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&');
+
+  const headers: Record<string, string> = { host: u.host, 'x-amz-date': amzDate };
+  if (opts.sessionToken) headers['x-amz-security-token'] = opts.sessionToken;
+  const signedHeaderNames = Object.keys(headers).sort();
+  const canonicalHeaders = signedHeaderNames.map((h) => `${h}:${headers[h].trim()}\n`).join('');
+  const signedHeaders = signedHeaderNames.join(';');
+
+  const canonicalRequest = ['GET', canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders, sha256Hex('')].join('\n');
+  const scope = `${dateStamp}/${opts.region}/${opts.service}/aws4_request`;
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
+  const kDate = hmac(`AWS4${opts.secretKey}`, dateStamp);
+  const kRegion = hmac(kDate, opts.region);
+  const kService = hmac(kRegion, opts.service);
+  const kSigning = hmac(kService, 'aws4_request');
+  const signature = createHmac('sha256', kSigning).update(stringToSign, 'utf8').digest('hex');
+
+  return {
+    ...headers,
+    authorization: `AWS4-HMAC-SHA256 Credential=${opts.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+  };
+}
+
+// --- Maps (pmaps) ---------------------------------------------------------------
+
+interface PmapsRegionJson {
+  id?: string | number;
+  name?: string;
+  region_type?: string;
+}
+interface PmapsEntryJson {
+  pmap_id?: string;
+  user_pmapv_id?: string;
+  active_pmapv_details?: {
+    map_header?: { name?: string };
+    regions?: PmapsRegionJson[];
+    zones?: PmapsRegionJson[];
+  } | null;
+}
+
+/**
+ * Parse the `/v1/<blid>/pmaps` response into the plugin's CloudMap shape.
+ * Tolerates a bare array or `{ pmaps: [...] }`, and `active_pmapv_details: null`
+ * (a map the cloud hasn't processed yet — returned with no rooms).
+ */
+export function parsePmaps(body: unknown): CloudMap[] {
+  const list: PmapsEntryJson[] = Array.isArray(body)
+    ? body
+    : Array.isArray((body as { pmaps?: unknown })?.pmaps)
+      ? (body as { pmaps: PmapsEntryJson[] }).pmaps
+      : [];
+  const toRegion = (r: PmapsRegionJson, kind: 'rid' | 'zid'): CloudRegion | null => {
+    if (r?.id === undefined || r.id === null || `${r.id}` === '') return null;
+    return { id: `${r.id}`, name: (r.name ?? '').trim(), kind, regionType: kind === 'rid' ? r.region_type : undefined };
+  };
+  const maps: CloudMap[] = [];
+  for (const entry of list) {
+    if (!entry?.pmap_id) continue;
+    const details = entry.active_pmapv_details ?? undefined;
+    const regions = [
+      ...(details?.regions ?? []).map((r) => toRegion(r, 'rid')),
+      ...(details?.zones ?? []).map((r) => toRegion(r, 'zid')),
+    ].filter((r): r is CloudRegion => r !== null);
+    maps.push({ pmapId: entry.pmap_id, userPmapvId: entry.user_pmapv_id, name: details?.map_header?.name, regions });
+  }
+  return maps;
+}
+
+/** Fetch one robot's maps + rooms with an existing session. */
+export async function fetchCloudMaps(session: RoombaCloudSession, blid: string): Promise<CloudMap[]> {
+  if (!session.aws) {
+    throw new RoombaCloudError('unexpected_response', 'iRobot login did not return API credentials; cannot read maps.');
+  }
+  const url = `${session.httpBaseAuth}/v1/${encodeURIComponent(blid)}/pmaps?activeDetails=2&visible=true`;
+  const headers = signAwsGet({
+    url,
+    region: session.awsRegion,
+    service: 'execute-api',
+    accessKeyId: session.aws.accessKeyId,
+    secretKey: session.aws.secretKey,
+    sessionToken: session.aws.sessionToken,
+  });
+  const { status, body } = await fetchJson<unknown>(url, {
+    method: 'GET',
+    headers: { ...headers, Accept: 'application/json', 'User-Agent': 'aws-sdk-iOS/2.27.6 iOS/18.0.1 en_US' },
+  });
+  if (status === 401 || status === 403) {
+    throw new RoombaCloudError('auth_expired', `iRobot maps API refused the request (HTTP ${status}).`, { statusCode: status });
+  }
+  if (status === 429) {
+    throw new RoombaCloudError('rate_limited', 'iRobot is rate-limiting this account; try again later.', { statusCode: status });
+  }
+  if (status !== 200) {
+    throw new RoombaCloudError('unexpected_response', `iRobot maps API returned HTTP ${status}.`, { statusCode: status, details: body });
+  }
+  return parsePmaps(body);
+}
+
+/**
+ * Holds one login for the plugin's lifetime and re-logs in when the ~1h
+ * credentials expire or a signed call is refused (once). Never retries a login
+ * that failed on credentials or a captcha: repeated bad logins can lock the
+ * user's iRobot account, so after one such failure the client stays disabled
+ * until the plugin restarts.
+ */
+export class RoombaCloudClient {
+  private session?: RoombaCloudSession;
+  private loginInFlight?: Promise<RoombaCloudSession>;
+  private blockedBy?: RoombaCloudError;
+
+  constructor(private readonly credentials: RoombaCloudCredentials) {}
+
+  /** Why the client stopped logging in, if it did. */
+  get blockedReason(): string | undefined {
+    return this.blockedBy ? `${this.blockedBy.kind}: ${this.blockedBy.message}` : undefined;
+  }
+
+  async getSession(forceRelogin = false): Promise<RoombaCloudSession> {
+    if (this.blockedBy) throw this.blockedBy;
+    if (!forceRelogin && this.session && Date.now() < this.session.expiresAt) return this.session;
+    if (!this.loginInFlight) {
+      this.loginInFlight = loginRoombaCloud(this.credentials)
+        .then((s) => (this.session = s))
+        .catch((err: unknown) => {
+          if (err instanceof RoombaCloudError && (err.kind === 'gigya_invalid_credentials' || err.kind === 'gigya_captcha_required')) {
+            this.blockedBy = err;
+          }
+          throw err;
+        })
+        .finally(() => (this.loginInFlight = undefined));
+    }
+    return this.loginInFlight;
+  }
+
+  async getRobots(): Promise<RoombaCloudRobot[]> {
+    return (await this.getSession()).robots;
+  }
+
+  async getMaps(blid: string): Promise<CloudMap[]> {
+    try {
+      return await fetchCloudMaps(await this.getSession(), blid);
+    } catch (err) {
+      if (err instanceof RoombaCloudError && err.kind === 'auth_expired') {
+        return fetchCloudMaps(await this.getSession(true), blid);
+      }
+      throw err;
+    }
+  }
 }

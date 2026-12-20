@@ -3,7 +3,7 @@
 End-to-end walkthrough from install to a fully-configured Roomba in your Matter controller. Skim the headings and jump to whichever part you need.
 
 - [Part 1 — Pairing the robot](#part-1--pairing-the-robot)
-- [Part 2 — Room discovery](#part-2--room-discovery)
+- [Part 2 — Rooms](#part-2--rooms)
 - [Part 3 — Multi-floor homes](#part-3--multi-floor-homes)
 - [Part 4 — Mopping (swappable & combo models)](#part-4--mopping-swappable--combo-models)
 - [Troubleshooting](#troubleshooting)
@@ -34,65 +34,62 @@ If you prefer a single pairing code for all your Matterbridge plugins and accept
 
 ---
 
-## Part 2 — Room discovery
+## Part 2 — Rooms
 
-Roomba stores room / zone names **in the iRobot cloud**, not on the robot. No local API returns them. Every Roomba smart-home integration uses the same trick: trigger a clean from the iRobot app, capture region IDs from the robot's MQTT state, and pair them with friendly names.
+There are two ways to get your rooms into Matter. With an iRobot account it is fully automatic; without one, you capture rooms from a few cleans.
 
-This plugin automates the capture and offers a one-click **"Save discovered rooms to config"** action.
+| | With iRobot account (recommended) | Without |
+|---|---|---|
+| Room list | Read from the iRobot cloud at startup | Captured from cleans you run |
+| Room names | The names from the iRobot app | Placeholders you rename |
+| Room types / icons | From the iRobot app's room type | From the name, or set by hand |
+| Map edits in the iRobot app | Picked up automatically | Capture again |
 
-**Room capture is always on** — from the moment the plugin connects, every room-targeted clean the robot performs is captured in memory. You never need a restart for discovery. The only decision is whether you want per-mission log lines to help you identify which region id is which room (step 2a — optional but recommended the first time).
+Either way, **room edits never need a restart**: renaming, retyping or hiding a room in the plugin's config UI reaches Apple Home / Google Home as soon as you click **Confirm** (ignore the "restart required" banner). If a clean is running, the change applies when it finishes.
 
-### 2a. (Optional) Turn on discovery logging
+### 2a. With an iRobot account
 
-In the Matterbridge frontend, open the plugin's config UI (gear icon) → expand `devices[0]` → flip **`discoverRooms`** to `true` → **Confirm**. It takes effect immediately — you can ignore the "restart required" banner.
-
-In the log (once a mission is observed), you'll see:
-
-```
-[Rumi] Mission "start" at 10:23:45 PM: regions=[3] (NEW: 3). (If you just cleaned
-       a single room in the iRobot app, region 3 = that room.)
-```
-
-### 2b. Clean each room from the iRobot app
-
-1. Open the iRobot Home app → pick your robot → tap the room selector → select **one room** → start cleaning.
-2. Wait a few seconds. You'll see a log like:
+1. Make sure the robot has a Smart Map with rooms in the iRobot app (run a mapping run and label the rooms there if you haven't).
+2. In the plugin config, fill in `cloud.email` / `cloud.password` (your iRobot account) and leave **Sync rooms from the iRobot app** on (the default).
+3. Restart the plugin once. The log shows what it found:
    ```
-   [Rumi] Mission "start" at 10:23:45 PM: regions=[3] (NEW: 3). (If you just cleaned
-          a single room in the iRobot app, region 3 = that room.)
+   [Rumi] Cloud room sync: 6 room(s); 7 change(s):
+     - added room "Kitchen" (region 1)
+     - added room "Living Room" (region 2)
+     …
    ```
-3. Stop the clean and send the robot home. Move on to the next room.
-4. Repeat for every room you want controllable from Matter.
 
-> Shortcut: "Clean My Home" visits every room in one mission — the plugin captures all regions at once.
+That's it — the rooms appear in your Matter controller with the iRobot app's names and matching icons.
 
-> Captures accumulate **since the plugin last started**. If you restarted Matterbridge after cleaning, run one more room clean before saving (the robot's most recent mission is usually re-captured automatically on connect).
+**Keeping in sync:**
+- **Rename in the iRobot app** → picked up on the next sync, unless you renamed that room in the plugin (your name wins; the iRobot name is shown read-only as *Name in iRobot app*).
+- **Edit the map in the iRobot app** (split/merge/add rooms) → detected the next time the robot runs a clean from the iRobot app with the new map, or when the robot rejects a room clean because its map changed (error 224). New rooms are added, deleted rooms removed, and your edits kept.
+- **Right away:** flip **Refresh rooms from iRobot app now** and Confirm.
 
-### 2c. Save discoveries to config
+### 2b. Without an iRobot account
 
-In the Matterbridge frontend, open the plugin's config UI → flip **`Save discovered rooms to config`** to `true` → **Confirm**. (The toggle auto-resets after processing; the action runs immediately — you can ignore the "restart required" banner. A snackbar confirms how many rooms were saved, or warns if nothing has been captured yet.)
+Roomba keeps room names in the cloud, not on the robot, so without an account the plugin learns room *ids* from the cleans it sees and you supply the names.
 
-The plugin writes `rooms[]` (or `maps[]` + `rooms[]` for multi-floor — see Part 3) back to your config:
+1. From the iRobot app (or the robot), clean **one room at a time**. Every room-targeted clean is captured automatically — no setting to turn on — and captures are kept across restarts.
+2. In the plugin config, flip **Save rooms captured from cleans** and Confirm. Each room is added with a placeholder that tells you when it was cleaned:
+   ```
+   Room 3 (cleaned alone Dec 19 14:02)
+   Room 4 (first seen Dec 19 14:20, with other rooms)
+   ```
+   "Cleaned alone" means that room was the only one in the clean, so you know exactly which room it is. A room only ever seen together with others ("with other rooms") needs one solo clean to identify.
+3. Rename the rooms (and pick a **Room type** for the icon) under Devices → rooms, then Confirm. Done — no restart.
 
-```jsonc
-"rooms": [
-  { "areaId": 1, "regionId": "1", "regionType": "rid", "name": "Room 1", "type": null },
-  { "areaId": 3, "regionId": "3", "regionType": "rid", "name": "Room 3", "type": null },
-  …
-]
-```
+> Optional: turn on **`discoverRooms`** on the device to log each clean's region ids as it happens.
 
-### 2d. Rename
+### 2c. The room fields
 
-Open the plugin config UI again, expand each room in the `rooms` array, and change `name` to your friendly label. Optionally set `type` to one of:
-
-`Bathroom`, `Bedroom`, `BreakfastRoom`, `Cellar`, `Closet`, `Dining`, `FamilyRoom`, `Foyer`, `GameRoom`, `Garage`, `GuestBathroom`, `GuestBedroom`, `GuestRoom`, `Gym`, `Hallway`, `Kidsroom`, `Kitchen`, `Laundry`, `Library`, `Living` / `LivingRoom`, `Lounge`, `Mudroom`, `Office`, `Pantry`, `Patio`, `Playroom`, `PrimaryBathroom`, `PrimaryBedroom`, `Recroom` / `RecreationRoom`, `Staircase`, `StorageRoom`, `Study`, `SunRoom`
-
-(Case-insensitive; `-`/`_`/space tolerated.)
-
-### 2e. Restart to expose the rooms
-
-Restart the plugin (this is the one restart the flow actually needs — Matter's `SupportedAreas` list is fixed at endpoint construction). Optionally flip **`discoverRooms`** back to `false` first to quiet the logs. Your rooms show up in Apple Home / Google Home / wherever, with the right names and icons.
+| Field | You edit? | Meaning |
+|---|---|---|
+| **Name** | yes | Name shown in Home apps (max 64 characters). |
+| **Room type** | yes | Picks the room's icon in Home apps. |
+| **Show in Home apps** | yes | Untick to hide a room (closets, rooms you never clean) without deleting it. If every room is hidden, Home apps show a single "Everywhere" area. |
+| **Floor** | yes | Optional floor number. |
+| *Name in iRobot app*, *Matter area id*, *Robot region id*, *Region kind*, *Source* | no | Generated. Don't change *Matter area id* — Home apps use it to track the room. |
 
 After this: "Hey Siri, tell Rumi to clean the kitchen" works.
 
@@ -100,31 +97,25 @@ After this: "Hey Siri, tell Rumi to clean the kitchen" works.
 
 ## Part 3 — Multi-floor homes
 
-If your Roomba stores **multiple persistent maps** (j7+, j9+, s9+ with Imprint Smart Maps across floors), repeat the discovery once per floor:
+Robots with several Smart Maps (j7+, j9+, s9+ across floors) get one Matter map per floor, and each room is tagged with its floor's map, so controllers can group rooms by floor.
 
-1. Turn `discoverRooms` on, restart.
-2. Place the robot on floor 1. Clean rooms from the iRobot app. Plugin captures pmap A.
-3. **Carry the robot to floor 2.** Pmap auto-switches on some firmware; on others you have to pick the map in the iRobot app's map selector first.
-4. Clean rooms on floor 2. Plugin captures pmap B under a distinct `pmap_id`.
-5. Hit **Save discovered rooms to config**.
+- **With an iRobot account:** every floor and its rooms are synced automatically, using the map names from the iRobot app.
+- **Without:** capture rooms on each floor (on some firmware you need to pick the map in the iRobot app first), then use **Save rooms captured from cleans**. Floors are named `Map 1`, `Map 2`, … — rename them under Devices → maps.
 
-The plugin detects that it has rooms from 2+ pmaps and writes:
+The config then looks like:
 
 ```jsonc
 "maps": [
-  { "mapId": 1, "name": "Map 1", "pmapId": "<first-pmap>", "userPmapvId": "…" },
-  { "mapId": 2, "name": "Map 2", "pmapId": "<second-pmap>", "userPmapvId": "…" }
+  { "mapId": 1, "name": "Main Floor", "pmapId": "…", "userPmapvId": "…" },
+  { "mapId": 2, "name": "Upstairs",   "pmapId": "…", "userPmapvId": "…" }
 ],
 "rooms": [
-  { "areaId": 1, "mapId": 1, "regionId": "1", "name": "Room 1", … },
-  …
-  { "areaId": 7, "mapId": 2, "regionId": "3", "name": "Room 3", … }
+  { "areaId": 1, "mapId": 1, "regionId": "1", "name": "Kitchen", … },
+  { "areaId": 1830194425, "mapId": 2, "regionId": "1", "name": "Bedroom", … }
 ]
 ```
 
-Rename maps (`"Map 1"` → `"Main Floor"`, `"Map 2"` → `"Upstairs"`) and rooms, restart. Your controller shows rooms grouped by floor.
-
-> Single-floor config (`rooms[]` + top-level `pmapId`) and multi-floor config (`maps[]` + tagged `rooms[]`) are both valid — the plugin picks the right shape based on how many pmaps it sees during discovery.
+Room ids can repeat across floors (both floors have a region `1`); the plugin gives them different Matter area ids, so they never collide.
 
 ---
 
@@ -168,6 +159,15 @@ Only `Mop` mode is exposed. `Vacuum` and `Deep Clean` aren't options.
 
 ## Troubleshooting
 
+**"The iRobot cloud returned no rooms for this robot."**
+Either the robot has no Smart Map with labelled rooms yet (run a mapping run in the iRobot app and name the rooms), or it's a newer model whose maps live behind a different cloud API the plugin can't read yet. Use **Save rooms captured from cleans** instead — it works on every model.
+
+**"Could not read rooms from the iRobot cloud (…)."**
+The existing room config is kept, so nothing breaks. `gigya_invalid_credentials`: check `cloud.email` / `cloud.password` (the plugin tries a wrong password only once per start, so your account won't get locked). `rate_limited`: iRobot is throttling the account; it retries on the next trigger. Anything else: try **Refresh rooms from iRobot app now** later.
+
+**A room edit didn't show up in Apple Home.**
+Check the log for `Room changes (config edit) pushed to Matter controllers`. If a clean was running it says the change will apply when the clean finishes. If it says to restart, the live update was refused — restart the plugin. Apple Home can take a few seconds to redraw the room list.
+
 **No discovery log after starting a clean.**
 Confirm the plugin is connected (`Connected to Roomba <BLID>` in the log). If yes but still no log, try the iRobot app's "Clean My Home" button — some firmware versions only populate `lastCommand.regions` on multi-room missions.
 
@@ -175,13 +175,13 @@ Confirm the plugin is connected (`Connected to Roomba <BLID>` in the log). If ye
 Fine — the plugin hashes non-numeric IDs into stable uint32 areaIds. The hash is deterministic so the same region always gets the same areaId across restarts.
 
 **Cleaning a specific room from Apple Home doesn't actually clean that room.**
-Re-run discovery — the room's `regionId` or your device's `pmapId` is probably missing. You'll see a warning at clean time: *"selectAreas referenced Matter areaId(s) [X] that have no regionId in config — falling back to whole-home clean."*
+With an iRobot account, flip **Refresh rooms from iRobot app now** — the map may have changed. Without one, re-capture the room — its `regionId` or the device's `pmapId` is probably missing. You'll see a warning at clean time: *"selectAreas referenced Matter areaId(s) [X] that have no regionId in config — falling back to whole-home clean."*
 
 **Multi-room clean shows the wrong "currently cleaning" room in Apple Home.**
 Roomba doesn't report per-region progress during a mission on j-series firmware — the plugin falls back to a sqft-based (and time-based) heuristic. Tune `roomCleanSqft` (default 75) if rooms flip too early or too late. Pressing **Skip** in the iRobot app advances `currentArea` instantly and correctly.
 
-**Apple Home's "Send to Dock" loops the robot.**
-Fixed in v1.1.1. The plugin now `stop()`s before `dock()` to cancel any paused mission — the firmware-level trigger for the loop.
+**Apple Home's "Send to Dock" loops the robot, or halts it in place.**
+Fixed in v1.7.3: the plugin pauses the mission, docks, and ends the mission once the robot is on the dock so it can't resume.
 
 **Battery and charge state frozen at 80% / "Not Charging" after a restart.**
 Fixed in v1.1.1. The reconnect path now calls `markActive()` alongside `initializeState()`, so state updates propagate after recovery.

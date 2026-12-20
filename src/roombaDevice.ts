@@ -8,8 +8,16 @@ import { MatterbridgeServiceAreaServer } from 'matterbridge';
 import { RvcRunMode, RvcCleanMode, RvcOperationalState, ServiceArea } from 'matterbridge/matter/clusters';
 import type { AnsiLogger } from 'matterbridge/logger';
 import type { RoombaConnection, RoombaInfo, RoombaStatus, RoombaRoomConfig, RoombaMapConfig } from './roombaConnection.js';
-import { buildSupportedAreas, buildSupportedMaps } from './serviceAreaBuilder.js';
+import { buildSupportedAreas, buildSupportedMaps, isRoomEnabled } from './serviceAreaBuilder.js';
 import type { RoombaFamily } from './roombaConnection.js';
+
+/** Room/map fields of a device config, as produced by cloud room sync. */
+export interface RoomConfigUpdate {
+  rooms?: RoombaRoomConfig[];
+  maps?: RoombaMapConfig[];
+  pmapId?: string;
+  userPmapvId?: string;
+}
 
 /**
  * Subclass of matterbridge's RoboticVacuumCleaner that enables the
@@ -263,10 +271,13 @@ export class RoombaDevice {
   private readonly deviceName: string;
   private readonly serialNumber: string;
   private readonly serverMode: boolean;
-  private readonly rooms: RoombaRoomConfig[];
-  private readonly maps: RoombaMapConfig[];
-  private readonly pmapId: string | undefined;
-  private readonly userPmapvId: string | undefined;
+  // Mutable: cloud room sync can replace them at runtime (applyRoomConfig).
+  private rooms: RoombaRoomConfig[];
+  private maps: RoombaMapConfig[];
+  private pmapId: string | undefined;
+  private userPmapvId: string | undefined;
+  /** Room config that arrived mid-mission; applied once the mission ends. */
+  private pendingRoomConfig: RoomConfigUpdate | undefined;
   private readonly roomCleanDurationMs: number;
   private readonly roomCleanSqft: number;
   /** Matter areaIds currently selected by the controller (from `selectAreas`). */
@@ -316,7 +327,7 @@ export class RoombaDevice {
     this.disableRootCustomizations = disableRootCustomizations;
     this.useExtendedBasicInformation = useExtendedBasicInformation;
     this.serverMode = serverMode;
-    this.rooms = rooms ?? [];
+    this.rooms = (rooms ?? []).filter(isRoomEnabled);
     this.maps = maps ?? [];
     this.pmapId = pmapId;
     this.userPmapvId = userPmapvId;
@@ -364,6 +375,59 @@ export class RoombaDevice {
 
     this.configureCommandHandlers();
     this.listenForStateUpdates();
+  }
+
+  /** The map version the device currently sends with room cleans (single-map configs). */
+  getActiveMapVersion(): { pmapId?: string; userPmapvId?: string; maps: RoombaMapConfig[] } {
+    return { pmapId: this.pmapId, userPmapvId: this.userPmapvId, maps: this.maps };
+  }
+
+  /**
+   * Replace the room/map configuration at runtime and push it to Matter
+   * controllers — no restart needed. matter.js validates ServiceArea changes
+   * (unique ids/names, every area's mapId present in supportedMaps), so all
+   * attributes go in ONE setStateOf transaction; a partial update would fail
+   * validation half-way (e.g. maps added before areas reference them).
+   *
+   * Deferred while a mission is running: clearing selectedAreas/progress
+   * under a cleaning robot would confuse the controller's progress view.
+   *
+   * @returns 'applied', 'deferred' (applied when the mission ends) or 'failed'
+   *   (caller should tell the user a restart is needed).
+   */
+  async applyRoomConfig(update: RoomConfigUpdate): Promise<'applied' | 'deferred' | 'failed'> {
+    // Mission targeting (pmap/version) can change immediately; it only affects
+    // the NEXT clean command.
+    this.pmapId = update.pmapId;
+    this.userPmapvId = update.userPmapvId;
+    if (this.missionActive) {
+      this.pendingRoomConfig = update;
+      this.maps = update.maps ?? [];
+      return 'deferred';
+    }
+    const rooms = (update.rooms ?? []).filter(isRoomEnabled);
+    const maps = update.maps ?? [];
+    const supportedAreas = buildSupportedAreas(rooms, maps);
+    const supportedMaps = buildSupportedMaps(maps);
+    try {
+      await this.device.setStateOf('serviceArea', {
+        selectedAreas: [],
+        currentArea: null,
+        progress: [],
+        supportedMaps,
+        supportedAreas,
+      } as never);
+    } catch (err) {
+      this.log.warn(`Could not update rooms live (${err}); restart the plugin to apply the new room list.`);
+      return 'failed';
+    }
+    this.rooms = rooms;
+    this.maps = maps;
+    this.selectedAreas = [];
+    this.missionProgress = [];
+    this.lastPushed.currentArea = null;
+    this.pendingRoomConfig = undefined;
+    return 'applied';
   }
 
   /**
@@ -1655,6 +1719,11 @@ export class RoombaDevice {
         // runs, which is also slightly better UX.
         this.missionStartMs = undefined;
         this.missionStartSqft = undefined;
+        if (this.pendingRoomConfig) {
+          const pending = this.pendingRoomConfig;
+          this.log.info('Mission ended; applying the room list that changed during it');
+          void this.applyRoomConfig(pending);
+        }
       } else if (status.running && this.selectedAreas.length > 1) {
         // During an active multi-room mission, advance `currentArea` on each state
         // update so Apple Home's UI progresses from room to room instead of being

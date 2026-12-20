@@ -60,6 +60,19 @@ export interface RoombaRoomConfig {
    * map. If `maps` is empty/unset, ignored.
    */
   mapId?: number;
+  /**
+   * Set to false to hide the room from Matter controllers without deleting it
+   * (so a later cloud sync doesn't bring it back). Default true.
+   */
+  enabled?: boolean;
+  /**
+   * The name the iRobot cloud last reported for this room. Compared against
+   * `name` on each sync: if they differ the user renamed the room here and the
+   * rename is kept; if they match, a rename in the iRobot app flows through.
+   */
+  cloudName?: string;
+  /** Where the room entry came from: the iRobot cloud, or local capture. */
+  source?: 'cloud' | 'local';
 }
 
 /**
@@ -79,6 +92,8 @@ export interface RoombaMapConfig {
   pmapId: string;
   /** User map version id that pairs with this `pmapId`. */
   userPmapvId?: string;
+  /** The map name the iRobot cloud last reported (see RoombaRoomConfig.cloudName). */
+  cloudName?: string;
 }
 
 export interface RoombaDeviceConfig {
@@ -271,6 +286,12 @@ export interface DiscoveredRegion {
   type: string;
   /** First time we saw this region (ms since epoch). */
   firstSeen: number;
+  /**
+   * Last time this region was the ONLY region in a mission. A solo clean
+   * pins a region id to a physical room unambiguously, so placeholder names
+   * quote this time ("cleaned alone 14:02") to help the user name it.
+   */
+  seenAloneAt?: number;
 }
 
 export interface DiscoveredMap {
@@ -587,13 +608,22 @@ export class RoombaConnection extends EventEmitter {
     if (lc.user_pmapv_id) existing.userPmapvId = lc.user_pmapv_id;
 
     const newRegionIds: string[] = [];
+    const solo = lc.regions.filter((r) => r?.region_id).length === 1;
+    // The mission's own timestamp, not "now": the first state after a
+    // (re)connect replays the previous mission's lastCommand.
+    const when = lc.time ? lc.time * 1000 : Date.now();
     for (const region of lc.regions) {
       if (!region || !region.region_id) continue;
-      if (existing.regions.some((r) => r.regionId === region.region_id)) continue;
+      const known = existing.regions.find((r) => r.regionId === region.region_id && r.type === (region.type ?? 'rid'));
+      if (known) {
+        if (solo) known.seenAloneAt = when;
+        continue;
+      }
       existing.regions.push({
         regionId: region.region_id,
         type: region.type ?? 'rid',
-        firstSeen: Date.now(),
+        firstSeen: when,
+        ...(solo ? { seenAloneAt: when } : {}),
       });
       newRegionIds.push(region.region_id);
     }
@@ -616,8 +646,26 @@ export class RoombaConnection extends EventEmitter {
       time: lc.time,
     });
 
-    if (newRegionIds.length > 0) {
+    if (newRegionIds.length > 0 || solo) {
       this.emit('roomsDiscovered', Array.from(this.discoveredMaps.values()));
+    }
+  }
+
+  /**
+   * Restore a catalog persisted by an earlier run (platform storage), so
+   * locally-captured rooms survive restarts. Live captures merge on top.
+   */
+  seedDiscoveredMaps(maps: DiscoveredMap[]): void {
+    for (const m of maps) {
+      if (!m?.pmapId || !Array.isArray(m.regions)) continue;
+      const current = this.discoveredMaps.get(m.pmapId);
+      if (!current) {
+        this.discoveredMaps.set(m.pmapId, { pmapId: m.pmapId, userPmapvId: m.userPmapvId, regions: [...m.regions] });
+        continue;
+      }
+      for (const r of m.regions) {
+        if (!current.regions.some((c) => c.regionId === r.regionId && c.type === r.type)) current.regions.push(r);
+      }
     }
   }
 

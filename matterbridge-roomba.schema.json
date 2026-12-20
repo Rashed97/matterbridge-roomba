@@ -29,14 +29,26 @@
       "type": "boolean",
       "default": false
     },
+    "cloudRoomSync": {
+      "title": "Sync rooms from the iRobot app",
+      "description": "With an iRobot account set under 'cloud', read each robot's maps and rooms — with the names and room types from the iRobot app — at startup and whenever the map changes. Rooms you rename, retype or hide here keep your changes. Turn off to manage rooms by hand.",
+      "type": "boolean",
+      "default": true
+    },
+    "refreshCloudRooms": {
+      "title": "Refresh rooms from iRobot app now",
+      "description": "Toggle on and Confirm to re-read rooms from the iRobot cloud right away (e.g. after editing the map in the iRobot app). Changes reach Home apps without a restart. Toggle is auto-reset.",
+      "type": "boolean",
+      "default": false
+    },
     "applyDiscoveredRooms": {
-      "title": "Save discovered rooms to config",
-      "description": "Toggle on and Confirm to snapshot the rooms captured since plugin start into each device's rooms/pmapId/userPmapvId. Room capture is ALWAYS on — just clean each room once from the iRobot app first (no discoverRooms toggle or restart needed). Runs immediately on Confirm (ignore the 'restart required' banner for this) and also at next startup if it was left pending. A snackbar reports the outcome; rename rooms afterwards in the Devices section, then restart to expose them to Matter. Toggle is auto-reset.",
+      "title": "Save rooms captured from cleans (no iRobot account)",
+      "description": "For setups WITHOUT an iRobot account: every room cleaned from the iRobot app or the robot is captured automatically (and kept across restarts). Toggle on and Confirm to add them to each device's rooms. Each gets a placeholder like 'Room 3 (cleaned alone Dec 19 14:02)' — clean rooms one at a time to tell them apart, then rename them under Devices. Changes reach Home apps as soon as you Confirm — ignore the restart banner. Toggle is auto-reset.",
       "type": "boolean",
       "default": false
     },
     "cloud": {
-      "description": "Optional iRobot account credentials. When set, the plugin auto-fetches each robot's BLID and local MQTT password so you don't need to extract them manually. Only used at startup — stored credentials are not revalidated thereafter.",
+      "description": "Optional iRobot account. Lets the plugin fetch each robot's BLID and local password, and read room names from the iRobot app (see 'Sync rooms from the iRobot app'). A wrong password is tried once per start only, so it can't lock your account.",
       "type": "object",
       "properties": {
         "email": {
@@ -107,7 +119,7 @@
             "type": "string"
           },
           "discoverRooms": {
-            "description": "Verbose room-discovery LOGGING. Room capture itself is always on — this only adds a log line per observed mission showing which region id belongs to which room (clean rooms one at a time from the iRobot app to identify them). Takes effect immediately on Confirm, no restart needed. Turn off once your rooms are named.",
+            "description": "Log each mission's region ids as it happens (handy when naming captured rooms by hand). Not needed with cloud room sync.",
             "type": "boolean",
             "default": false
           },
@@ -161,15 +173,15 @@
             "default": true
           },
           "pmapId": {
-            "description": "Persistent map identifier (auto-discovered). Required for room-targeted cleans on single-map setups. For multi-floor homes use the maps array instead.",
+            "description": "Persistent map identifier (auto-discovered). Required for room-targeted cleans on single-map setups. For multi-floor homes use the maps array instead. Filled in automatically.",
             "type": "string"
           },
           "userPmapvId": {
-            "description": "User map version identifier (auto-discovered). Required for room-targeted cleans.",
+            "description": "User map version identifier (auto-discovered). Required for room-targeted cleans. Filled in automatically.",
             "type": "string"
           },
           "maps": {
-            "description": "Multi-floor setups: one entry per Roomba persistent map. Each room's mapId picks which map it's on. Skip this if you only have one map — the top-level pmapId/userPmapvId will apply to every room.",
+            "description": "Multi-floor homes: one entry per robot map, filled in automatically. Each room's mapId says which floor it is on. Single-floor homes don't need this.",
             "type": "array",
             "items": {
               "type": "object",
@@ -180,52 +192,193 @@
                   "minimum": 1
                 },
                 "name": {
-                  "description": "Human-readable label shown in the Matter controller (e.g. 'Main Floor', 'Upstairs').",
+                  "description": "Name shown in Home apps (e.g. 'Upstairs'). Rename freely — a later sync won't overwrite it.",
                   "type": "string",
                   "maxLength": 64
                 },
                 "pmapId": {
                   "description": "Roomba's persistent map identifier for this floor (capture in discovery mode while the robot is on this floor).",
-                  "type": "string"
+                  "type": "string",
+                  "readOnly": true
                 },
                 "userPmapvId": {
                   "description": "User map version identifier that pairs with this pmapId.",
-                  "type": "string"
+                  "type": "string",
+                  "readOnly": true
+                },
+                "cloudName": {
+                  "title": "Name in iRobot app",
+                  "type": "string",
+                  "readOnly": true
                 }
               },
-              "required": ["mapId", "name", "pmapId"]
+              "required": [
+                "mapId",
+                "name",
+                "pmapId"
+              ]
             }
           },
           "rooms": {
-            "description": "Rooms/areas to expose as Matter service areas. Populated automatically by discovery mode. Leave empty to hide the rooms selector.",
+            "description": "Rooms exposed to Matter controllers. Filled in automatically from the iRobot app (with an iRobot account) or from captured cleans. Edit names, types and floors freely and untick 'Show in Home apps' to hide a room — changes apply on Confirm, no restart. Leave empty to hide the room picker.",
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "areaId": {
-                  "description": "Stable Matter area identifier presented to controllers (uint32). Generated from the robot's regionId by discovery mode.",
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "regionId": {
-                  "description": "Robot-internal region identifier (auto-discovered). Used to translate Matter selectAreas requests back to dorita980 cleanRoom calls.",
-                  "type": "string"
-                },
-                "regionType": {
-                  "description": "Region type reported by the robot (rid=room, zid=zone). Auto-discovered; defaults to rid.",
-                  "type": "string",
-                  "default": "rid"
-                },
                 "name": {
-                  "description": "Display name for the room shown in your Matter controller",
-                  "type": "string"
+                  "title": "Name",
+                  "description": "Name shown in Home apps. Rename freely — a later sync from the iRobot app won't overwrite a name you changed.",
+                  "type": "string",
+                  "maxLength": 64
                 },
                 "type": {
-                  "description": "Semantic room type — maps to a Matter AreaNamespaceTag so controllers can pick an icon. Examples: LivingRoom, Kitchen, Bedroom, Bathroom, Office, Hallway, Dining, Laundry, Garage, PrimaryBedroom, GuestBedroom",
-                  "type": "string"
+                  "title": "Room type",
+                  "description": "Lets Home apps pick an icon. Filled in from the iRobot app's room type or the room name when possible.",
+                  "type": "string",
+                  "oneOf": [
+                    {
+                      "const": "Bathroom",
+                      "title": "Bathroom"
+                    },
+                    {
+                      "const": "Bedroom",
+                      "title": "Bedroom"
+                    },
+                    {
+                      "const": "BreakfastRoom",
+                      "title": "Breakfast room"
+                    },
+                    {
+                      "const": "Cellar",
+                      "title": "Cellar"
+                    },
+                    {
+                      "const": "Closet",
+                      "title": "Closet"
+                    },
+                    {
+                      "const": "Dining",
+                      "title": "Dining room"
+                    },
+                    {
+                      "const": "FamilyRoom",
+                      "title": "Family room"
+                    },
+                    {
+                      "const": "Foyer",
+                      "title": "Foyer"
+                    },
+                    {
+                      "const": "GameRoom",
+                      "title": "Game room"
+                    },
+                    {
+                      "const": "Garage",
+                      "title": "Garage"
+                    },
+                    {
+                      "const": "GuestBathroom",
+                      "title": "Guest bathroom"
+                    },
+                    {
+                      "const": "GuestBedroom",
+                      "title": "Guest bedroom"
+                    },
+                    {
+                      "const": "GuestRoom",
+                      "title": "Guest room"
+                    },
+                    {
+                      "const": "Gym",
+                      "title": "Gym"
+                    },
+                    {
+                      "const": "Hallway",
+                      "title": "Hallway"
+                    },
+                    {
+                      "const": "Kidsroom",
+                      "title": "Kids' room"
+                    },
+                    {
+                      "const": "Kitchen",
+                      "title": "Kitchen"
+                    },
+                    {
+                      "const": "Laundry",
+                      "title": "Laundry"
+                    },
+                    {
+                      "const": "Library",
+                      "title": "Library"
+                    },
+                    {
+                      "const": "LivingRoom",
+                      "title": "Living room"
+                    },
+                    {
+                      "const": "Lounge",
+                      "title": "Lounge"
+                    },
+                    {
+                      "const": "Mudroom",
+                      "title": "Mudroom"
+                    },
+                    {
+                      "const": "Office",
+                      "title": "Office"
+                    },
+                    {
+                      "const": "Pantry",
+                      "title": "Pantry"
+                    },
+                    {
+                      "const": "Patio",
+                      "title": "Patio"
+                    },
+                    {
+                      "const": "Playroom",
+                      "title": "Playroom"
+                    },
+                    {
+                      "const": "PrimaryBathroom",
+                      "title": "Primary bathroom"
+                    },
+                    {
+                      "const": "PrimaryBedroom",
+                      "title": "Primary bedroom"
+                    },
+                    {
+                      "const": "RecreationRoom",
+                      "title": "Recreation room"
+                    },
+                    {
+                      "const": "Staircase",
+                      "title": "Staircase"
+                    },
+                    {
+                      "const": "StorageRoom",
+                      "title": "Storage room"
+                    },
+                    {
+                      "const": "Study",
+                      "title": "Study"
+                    },
+                    {
+                      "const": "SunRoom",
+                      "title": "Sunroom"
+                    }
+                  ]
+                },
+                "enabled": {
+                  "title": "Show in Home apps",
+                  "description": "Untick to hide this room from Matter controllers without deleting it (a later sync won't bring it back).",
+                  "type": "boolean",
+                  "default": true
                 },
                 "floor": {
-                  "description": "Optional floor number",
+                  "title": "Floor",
+                  "description": "Optional floor number.",
                   "type": "integer",
                   "default": 0
                 },
@@ -233,14 +386,56 @@
                   "description": "If `maps` is configured (multi-floor home), this points the room at one of those maps. Falls back to the first configured map if omitted. Ignored when `maps` is empty.",
                   "type": "integer",
                   "minimum": 1
+                },
+                "cloudName": {
+                  "title": "Name in iRobot app",
+                  "description": "What the iRobot app calls this room. Used to tell whether you renamed it here.",
+                  "type": "string",
+                  "readOnly": true
+                },
+                "areaId": {
+                  "title": "Matter area id",
+                  "description": "Generated — don't change it, or Home apps lose track of the room.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "readOnly": true
+                },
+                "regionId": {
+                  "title": "Robot region id",
+                  "description": "Generated from the robot's map.",
+                  "type": "string",
+                  "readOnly": true
+                },
+                "regionType": {
+                  "title": "Region kind",
+                  "description": "rid = room, zid = zone. Generated.",
+                  "type": "string",
+                  "default": "rid",
+                  "readOnly": true
+                },
+                "source": {
+                  "title": "Source",
+                  "description": "Where this room came from: cloud (iRobot app) or local (captured from a clean).",
+                  "type": "string",
+                  "enum": [
+                    "cloud",
+                    "local"
+                  ],
+                  "readOnly": true
                 }
               },
-              "required": ["areaId", "name"]
+              "required": [
+                "areaId",
+                "name"
+              ]
             }
           }
         }
       }
     }
   },
-  "required": ["name", "type"]
+  "required": [
+    "name",
+    "type"
+  ]
 }

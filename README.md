@@ -16,7 +16,7 @@ Uses [`@karlvr/dorita980`](https://github.com/karlvr/dorita980) for **local MQTT
 - **Auto-IP on the LAN.** A UDP/5678 broadcast probe at startup finds every Roomba on the subnet and fills in `ipAddress` automatically. Survives DHCP-renumbered robots with a log warning.
 - **Per-room progress reporting.** Matter 1.4 ServiceArea `ProgressReporting` feature exposes Pending / Operating / Completed / Skipped per room during a multi-room mission — so Apple Home can show "cleaning: Living Room → Kitchen → Done" as it happens.
 - **Vacuum-accurate metadata in HA / Google Home.** Hardware version, serial number, part number, and the robot's own SSID show up correctly in the controller's "Matter Info" panel — not the Matterbridge host's.
-- **Room discovery built-in.** A single button in the Matterbridge UI captures your rooms from the robot's own clean commands — no hand-editing IDs.
+- **Rooms with their real names.** With your iRobot account set, rooms, floors and room types are read from the iRobot app automatically and kept in sync when you edit the map. Without an account, rooms are captured from your cleans. Rename, retype or hide rooms in the plugin settings — changes reach Home apps without a restart.
 - **Skip detection.** Press Skip in the iRobot app; Apple Home's "currently cleaning" indicator advances to the next room within a second.
 - **Self-healing reconnects.** Exponential backoff, TLS cipher rotation, and automatic state refresh after recovery.
 
@@ -62,7 +62,7 @@ Restart the plugin — BLID, local MQTT password, model, and firmware are fetche
 
 You can still set `ipAddress` manually — needed only when Matterbridge and the Roomba are on different subnets, or when you're running Matterbridge in a docker bridge network (which silently drops the discovery probe). A warning is logged if auto-discovery and the configured value disagree, so you'll know if DHCP has moved the robot.
 
-Then run through the onboarding flow in [ONBOARDING.md](./ONBOARDING.md) to discover and name your rooms.
+With the account set, your rooms (names, floors and room types from the iRobot app) are synced automatically at startup — see [Rooms](#rooms).
 
 ## Manual credentials (no cloud account needed)
 
@@ -110,17 +110,14 @@ By default each robot is exposed as its **own independent Matter device** (`"ser
 
 If you prefer a single pairing code for all Matterbridge plugins, set `"serverMode": false` per device. Be aware of the controller quirks above.
 
-## Room discovery
+## Rooms
 
-See [ONBOARDING.md](./ONBOARDING.md) for the full walkthrough. The short version:
+See [ONBOARDING.md](./ONBOARDING.md#part-2--rooms) for the full walkthrough. The short version:
 
-1. Flip `"discoverRooms": true` on your device.
-2. Clean each room once from the iRobot app (or run "Clean My Home").
-3. Hit **Save discovered rooms to config** in the Matterbridge frontend.
-4. Rename the auto-populated `Room N` labels to friendly names; optionally set a `type` (`"Kitchen"`, `"LivingRoom"`, etc.) for the controller to pick the right icon.
-5. Turn discovery off, restart.
+- **With an iRobot account** (`cloud.email` / `cloud.password`): rooms, floors and room types are read from the iRobot app at startup. Edits to the map in the iRobot app are picked up automatically (or immediately with **Refresh rooms from iRobot app now**). Rooms you rename here keep your name.
+- **Without an account:** clean rooms one at a time from the iRobot app, then hit **Save rooms captured from cleans**. Rooms get placeholders like `Room 3 (cleaned alone Dec 19 14:02)` — rename them in the plugin settings.
 
-For **multi-floor homes** (j7+/j9+/s9+ with multiple pmaps), run discovery on each floor in sequence — the plugin detects distinct pmaps and writes a `maps[]` array automatically, grouping rooms by floor.
+Either way, renaming a room, picking its **Room type** (the icon), or unticking **Show in Home apps** takes effect on **Confirm** — no restart.
 
 ## Config reference
 
@@ -128,6 +125,9 @@ For **multi-floor homes** (j7+/j9+/s9+ with multiple pmaps), run discovery on ea
 |---|---|---|
 | `cloud.email` / `cloud.password` | — | iRobot account for auto-discovering robots |
 | `cloud.countryCode` | `"US"` | ISO-2 country code (rarely needs changing) |
+| `cloudRoomSync` | `true` | With cloud credentials: sync rooms/floors/room types from the iRobot app at startup and when the map changes |
+| `refreshCloudRooms` | `false` | One-shot button: re-read rooms from the iRobot cloud now |
+| `applyDiscoveredRooms` | `false` | One-shot button: add rooms captured from cleans (no-account setups) |
 | `devices[].name` | — | Friendly name shown in the Matter controller |
 | `devices[].blid` | — | Robot's MQTT username (auto-filled by cloud onboarding) |
 | `devices[].password` | — | Robot's LOCAL MQTT password (not your iRobot password) |
@@ -139,11 +139,11 @@ For **multi-floor homes** (j7+/j9+/s9+ with multiple pmaps), run discovery on ea
 | `devices[].idleRefreshInterval` | `120` | Idle polling interval in seconds |
 | `devices[].roomCleanSqft` | `75` | Sqft threshold per room for `currentArea` auto-advance during multi-room cleans |
 | `devices[].roomCleanDurationMinutes` | `10` | Fallback per-room advance when sqft isn't emitted |
-| `devices[].discoverRooms` | `false` | Enable room-capture logging |
+| `devices[].discoverRooms` | `false` | Log each clean's region ids (capture itself is always on) |
 | `devices[].verboseState` | `false` | Dump MQTT state deltas for debugging |
-| `devices[].pmapId` / `.userPmapvId` | — | Single-map pmap reference (auto-filled by discovery) |
-| `devices[].maps[]` | `[]` | Multi-floor pmap list (auto-filled by discovery) |
-| `devices[].rooms[]` | `[]` | Room list (auto-filled by discovery) |
+| `devices[].pmapId` / `.userPmapvId` | — | Single-map pmap reference (filled in automatically) |
+| `devices[].maps[]` | `[]` | Multi-floor map list (filled in automatically; rename freely) |
+| `devices[].rooms[]` | `[]` | Room list (filled in automatically). Per room you edit `name`, `type`, `enabled`, `floor`; the rest is generated |
 | `devices[].interruptOnMidMissionSelectAreas` | `true` | (reserved for v1.7.1) On mid-mission room-selection changes, stop and restart with the new list (`true`, matches Apple/Google Home's UX expectation) vs reject with InvalidInMode (`false`). |
 
 Full JSON schema in [`matterbridge-roomba.schema.json`](./matterbridge-roomba.schema.json).
@@ -154,8 +154,9 @@ Full JSON schema in [`matterbridge-roomba.schema.json`](./matterbridge-roomba.sc
 - **"Roomba … went offline"** — the robot only permits **one** local MQTT connection. Close the iRobot app on your phone, and disable Home Assistant's `roomba` integration if you have it enabled.
 - **Firmware shows the Matterbridge version (e.g. "3.7.4") in Apple Home** — Matterbridge older than 3.10.0 stamps its own version and the host kernel on the root node. Update Matterbridge to 3.10.0 or newer, which passes the robot's own firmware/hardware through; then remove + re-pair the accessory, because HomeKit caches these values at pairing.
 - **"Could not find a cloud robot matching …"** — the robot's name in your iRobot app doesn't match the `name` in config (case-insensitive). Rename in iRobot or update config.
-- **Robot keeps re-undocking after you hit "Send to Dock"** — fixed in v1.1.1. The plugin now sends `stop()` before `dock()` to cancel any paused mission (the trigger for the loop).
-- **Room-targeted cleans fall back to whole-home** — means `pmapId` / `userPmapvId` aren't set, or a `regionId` in config is missing. Re-run discovery.
+- **Robot keeps re-undocking, or halts in place, after "Send to Dock"** — fixed in v1.7.3: the plugin pauses, docks, and ends the mission once the robot is on the dock.
+- **Room-targeted cleans fall back to whole-home** — means `pmapId` / `userPmapvId` aren't set, or a `regionId` in config is missing. With an iRobot account use **Refresh rooms from iRobot app now**; without, re-capture the room.
+- **"The iRobot cloud returned no rooms for this robot"** — no labelled Smart Map yet, or a newer model whose maps the plugin can't read from the cloud yet. Room capture from cleans works on every model.
 - **Multi-room clean shows the wrong current room in Apple Home** — Roomba doesn't report per-region progress on j5+/j7+ firmware. The plugin advances `currentArea` via a sqft-based heuristic (fallback: wall-clock time). Tune with `roomCleanSqft`. Pressing Skip in the iRobot app advances instantly.
 
 ## Known limitations

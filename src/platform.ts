@@ -10,9 +10,18 @@ import {
 import type { AnsiLogger } from 'matterbridge/logger';
 import { RoombaConnection, type DiscoveredMap, type RoombaDeviceConfig } from './roombaConnection.js';
 import { RoombaDevice } from './roombaDevice.js';
-import { getRoombaCloudCredentials, RoombaCloudError } from './roombaCloud.js';
+import { getRoombaCloudCredentials, RoombaCloudClient, RoombaCloudError } from './roombaCloud.js';
+import { canonicalAreaType } from './serviceAreaBuilder.js';
+import { mergeCloudMaps, mergeLocalCaptures, type DeviceRoomConfig, type RoomSyncResult } from './roomSync.js';
+import type { RoombaStatus } from './roombaConnection.js';
 import { discoverRoombas, type DiscoveredRobot } from './discovery.js';
-import { toAreaId, withTimeout } from './utils.js';
+import { withTimeout } from './utils.js';
+
+const CLOUD_MAPS_TIMEOUT_MS = 20_000;
+/** Minimum gap between automatic cloud re-syncs for one robot. */
+const AUTO_RESYNC_MIN_INTERVAL_MS = 10 * 60_000;
+/** Robot error 224: the map version sent with a room clean is out of date. */
+const MAP_VERSION_ERROR = 224;
 
 interface RoomsInMissionPayload {
   pmapId: string;
@@ -49,6 +58,14 @@ interface RoombaPlatformConfig extends PlatformConfig {
    */
   testCloudLogin?: boolean;
   applyDiscoveredRooms?: boolean;
+  /** One-shot: re-read rooms from the iRobot cloud now. */
+  refreshCloudRooms?: boolean;
+  /**
+   * When cloud credentials are set, read each robot's maps and rooms (with
+   * the names from the iRobot app) at startup and whenever the robot's map
+   * changes. Default true.
+   */
+  cloudRoomSync?: boolean;
 }
 
 export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
@@ -57,6 +74,16 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
   private reconnectTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private reconnectAttempts: Map<string, number> = new Map();
   private shuttingDown = false;
+  /** Logged-in iRobot cloud client, when cloud credentials are configured. */
+  private cloudClient?: RoombaCloudClient;
+  private cloudClientKey?: string;
+  /** Last automatic cloud room sync per robot, for rate limiting. */
+  private lastCloudSync: Map<string, number> = new Map();
+  private cloudSyncInFlight: Set<string> = new Set();
+  /** Map version each robot last reported per pmap, to spot map edits. */
+  private robotMapVersions: Map<string, string> = new Map();
+  /** Room config last pushed to each device, so unchanged saves are no-ops. */
+  private appliedRoomSignature: Map<string, string> = new Map();
 
   constructor(matterbridge: PlatformMatterbridge, log: AnsiLogger, config: PlatformConfig) {
     super(matterbridge, log, config);
@@ -89,6 +116,8 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       return;
     }
 
+    this.ensureCloudClient();
+
     // Resolve cloud-sourced credentials in place — fills blid/password/name/model for
     // devices where they're missing, and can auto-add all cloud robots if `devices` is empty.
     await this.resolveCloudCredentials(devices);
@@ -97,6 +126,13 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     // `ipAddress` fields. Happens AFTER cloud onboarding so we can match on BLID
     // (which the cloud lookup resolves first) as well as on name.
     await this.resolveIpAddresses(devices);
+
+    // Cloud room sync: read each robot's maps + room names from the iRobot
+    // cloud and merge them into the device entries BEFORE they're persisted,
+    // so the config editor shows the synced rooms and the Matter device is
+    // built with them. Failures leave the existing room config untouched.
+    await this.syncCloudRoomsAtStartup(devices);
+    this.normalizeRoomTypes(devices);
 
     // Persist the EFFECTIVE device list — including robots auto-added from
     // cloud credentials — back into the config object matterbridge holds.
@@ -217,7 +253,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
    */
   private async resolveCloudCredentials(devices: RoombaDeviceConfig[]): Promise<void> {
     const cloud = this.platformConfig.cloud;
-    if (!cloud?.email || !cloud?.password) return;
+    if (!cloud?.email || !cloud?.password || !this.cloudClient) return;
 
     const needsLookup = devices.some((d) => !d.blid || !d.password) || devices.length === 0;
     if (!needsLookup) return;
@@ -225,11 +261,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     this.log.info(`Fetching iRobot cloud credentials for ${cloud.email}…`);
     let cloudRobots;
     try {
-      cloudRobots = await getRoombaCloudCredentials({
-        email: cloud.email,
-        password: cloud.password,
-        countryCode: cloud.countryCode,
-      });
+      cloudRobots = await this.cloudClient.getRobots();
     } catch (err) {
       if (err instanceof RoombaCloudError) {
         this.log.error(`iRobot cloud lookup failed (${err.kind}): ${err.message}`);
@@ -278,12 +310,251 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     }
   }
 
+  /**
+   * (Re)create the cloud client when cloud credentials are set or changed.
+   * A client that hit a credential/captcha error stays blocked until the
+   * credentials change, so a wrong password is never retried in a loop
+   * (that can lock the user's iRobot account).
+   */
+  private ensureCloudClient(): RoombaCloudClient | undefined {
+    const cloud = this.platformConfig.cloud;
+    if (!cloud?.email || !cloud?.password) {
+      this.cloudClient = undefined;
+      this.cloudClientKey = undefined;
+      return undefined;
+    }
+    const key = JSON.stringify([cloud.email.trim().toLowerCase(), cloud.password, (cloud.countryCode ?? 'US').toUpperCase()]);
+    if (!this.cloudClient || key !== this.cloudClientKey) {
+      this.cloudClient = new RoombaCloudClient({ email: cloud.email, password: cloud.password, countryCode: cloud.countryCode });
+      this.cloudClientKey = key;
+    }
+    return this.cloudClient;
+  }
+
+  private cloudRoomSyncEnabled(): boolean {
+    return this.platformConfig.cloudRoomSync !== false && this.ensureCloudClient() !== undefined;
+  }
+
+  /** Copy the room fields of a sync result onto a device config entry. */
+  private assignRoomFields(target: RoombaDeviceConfig, result: DeviceRoomConfig): void {
+    target.rooms = result.rooms;
+    target.maps = result.maps;
+    if (result.pmapId !== undefined) target.pmapId = result.pmapId;
+    else delete target.pmapId;
+    if (result.userPmapvId !== undefined) target.userPmapvId = result.userPmapvId;
+    else delete target.userPmapvId;
+  }
+
+  private roomSignature(cfg: DeviceRoomConfig): string {
+    return JSON.stringify([cfg.rooms ?? [], cfg.maps ?? [], cfg.pmapId ?? null, cfg.userPmapvId ?? null]);
+  }
+
+  private logSyncResult(label: string, source: string, result: RoomSyncResult): void {
+    const rooms = result.rooms ?? [];
+    if (result.changes.length === 0) {
+      this.log.info(`[${label}] ${source}: ${rooms.length} room(s), no changes.`);
+      return;
+    }
+    this.log.info(`[${label}] ${source}: ${rooms.length} room(s); ${result.changes.length} change(s):\n  - ${result.changes.join('\n  - ')}`);
+  }
+
+  /** Fetch one robot's maps from the cloud and merge them into `target`. */
+  private async fetchAndMergeCloudRooms(target: RoombaDeviceConfig): Promise<RoomSyncResult | undefined> {
+    const client = this.ensureCloudClient();
+    if (!client || !target.blid) return undefined;
+    const label = target.name ?? target.blid;
+    let cloudMaps;
+    try {
+      cloudMaps = await withTimeout(client.getMaps(target.blid), CLOUD_MAPS_TIMEOUT_MS, 'cloud maps timeout');
+    } catch (err) {
+      const detail = err instanceof RoombaCloudError ? `${err.kind}: ${err.message}` : `${err}`;
+      this.log.warn(`[${label}] Could not read rooms from the iRobot cloud (${detail}). Keeping the current room config.`);
+      return undefined;
+    }
+    if (!cloudMaps.some((m) => m.regions.length > 0)) {
+      this.log.warn(
+        `[${label}] The iRobot cloud returned no rooms for this robot. Either no Smart Map with rooms exists yet ` +
+          `(run a mapping/training run in the iRobot app and label the rooms), or this model uses a newer map API ` +
+          `the plugin can't read yet. Room capture from local missions still works ("Save discovered rooms").`,
+      );
+      return undefined;
+    }
+    const result = mergeCloudMaps(target, cloudMaps);
+    this.assignRoomFields(target, result);
+    this.lastCloudSync.set(target.blid, Date.now());
+    return result;
+  }
+
+  /**
+   * The config UI offers room types as a dropdown of canonical names. Rewrite
+   * older spellings ("Living", "living_room") to the canonical one and drop
+   * values Matter has no tag for (incl. null), which would otherwise fail the
+   * form's validation and block saving.
+   */
+  private normalizeRoomTypes(devices: RoombaDeviceConfig[]): void {
+    for (const device of devices) {
+      for (const room of device.rooms ?? []) {
+        const raw = room.type as string | null | undefined;
+        if (raw === undefined) continue;
+        const canonical = canonicalAreaType(raw);
+        if (canonical === raw) continue;
+        if (canonical) {
+          room.type = canonical;
+        } else {
+          if (raw !== null && raw !== '') {
+            this.log.warn(`[${device.name ?? device.blid}] Room "${room.name}": type "${raw}" isn't a known room type; cleared it. Pick one from the list in the config UI.`);
+          }
+          delete room.type;
+        }
+      }
+    }
+  }
+
+  private async syncCloudRoomsAtStartup(devices: RoombaDeviceConfig[]): Promise<void> {
+    if (!this.cloudRoomSyncEnabled()) return;
+    for (const device of devices) {
+      if (!device.blid) continue;
+      const label = device.name ?? device.blid;
+      this.log.info(`[${label}] Reading maps and rooms from the iRobot cloud…`);
+      const result = await this.fetchAndMergeCloudRooms(device);
+      if (result) this.logSyncResult(label, 'Cloud room sync', result);
+    }
+  }
+
+  /**
+   * Re-sync one robot's rooms at runtime (map edited in the iRobot app, error
+   * 224, or the manual refresh button), persist, and push to Matter live.
+   */
+  private async resyncCloudRooms(blid: string, reason: string, force = false): Promise<void> {
+    if (!this.cloudRoomSyncEnabled() || this.cloudSyncInFlight.has(blid)) return;
+    const last = this.lastCloudSync.get(blid) ?? 0;
+    if (!force && Date.now() - last < AUTO_RESYNC_MIN_INTERVAL_MS) {
+      this.log.debug(`[${blid}] Skipping cloud room re-sync (${reason}): synced ${Math.round((Date.now() - last) / 1000)}s ago.`);
+      return;
+    }
+    const cfg = this.platformConfig;
+    const entry = cfg.devices?.find((d) => d.blid === blid);
+    if (!entry) return;
+    const label = entry.name ?? blid;
+    this.cloudSyncInFlight.add(blid);
+    this.lastCloudSync.set(blid, Date.now());
+    try {
+      this.log.info(`[${label}] Re-reading rooms from the iRobot cloud (${reason})…`);
+      const result = await this.fetchAndMergeCloudRooms(entry);
+      if (!result) return;
+      this.logSyncResult(label, 'Cloud room re-sync', result);
+      if (result.changes.length === 0 && !result.areasChanged) return;
+      try {
+        this.saveConfig(cfg);
+      } catch (err) {
+        this.log.warn(`Failed to save config after cloud room re-sync: ${err}`);
+      }
+      await this.applyRoomsLive(blid, entry, 'cloud sync');
+    } finally {
+      this.cloudSyncInFlight.delete(blid);
+    }
+  }
+
+  /**
+   * Push a device's room config to its Matter endpoint if it differs from
+   * what was last applied. Used after cloud syncs, "Save discovered rooms",
+   * and any config save from the frontend (renames, types, enabled toggles).
+   */
+  private async applyRoomsLive(blid: string, entry: RoombaDeviceConfig, why: string): Promise<void> {
+    const device = this.roombaDevices.get(blid);
+    if (!device) return;
+    const sig = this.roomSignature(entry);
+    if (this.appliedRoomSignature.get(blid) === sig) return;
+    const label = entry.name ?? blid;
+    // Claim the signature before awaiting so a concurrent trigger (the
+    // saveConfig → onConfigChanged round-trip) doesn't apply it twice.
+    const previous = this.appliedRoomSignature.get(blid);
+    this.appliedRoomSignature.set(blid, sig);
+    const outcome = await device.applyRoomConfig({
+      rooms: entry.rooms,
+      maps: entry.maps,
+      pmapId: entry.pmapId,
+      userPmapvId: entry.userPmapvId,
+    });
+    if (outcome === 'failed') {
+      if (previous !== undefined) this.appliedRoomSignature.set(blid, previous);
+      else this.appliedRoomSignature.delete(blid);
+      this.notifyUser(`Roomba ${label}: rooms updated in config — restart the plugin to show them in Home apps.`, 'warning');
+      return;
+    }
+    if (outcome === 'deferred') {
+      this.log.info(`[${label}] Room changes (${why}) will reach Matter controllers when the current mission ends.`);
+      this.notifyUser(`Roomba ${label}: room changes will apply when the current clean finishes.`, 'info');
+    } else {
+      this.log.info(`[${label}] Room changes (${why}) pushed to Matter controllers — no restart needed.`);
+      this.notifyUser(`Roomba ${label}: rooms updated.`, 'success');
+    }
+  }
+
+  /** After a frontend save, push any edited room lists to their devices. */
+  private async applyRoomEditsLive(): Promise<void> {
+    for (const entry of this.platformConfig.devices ?? []) {
+      if (entry.blid && this.roombaDevices.has(entry.blid)) {
+        await this.applyRoomsLive(entry.blid, entry, 'config edit');
+      }
+    }
+  }
+
+  /**
+   * Watch for signs the robot's map changed under us: a new map version in a
+   * mission the iRobot app started, a map we've never seen, or the robot
+   * rejecting a room clean with error 224 (stale map version).
+   */
+  private watchForMapChanges(blid: string, connection: RoombaConnection, device: RoombaDevice): void {
+    connection.on('roomsInMission', (mission: RoomsInMissionPayload) => {
+      if (!this.cloudRoomSyncEnabled()) return;
+      const key = `${blid}|${mission.pmapId}`;
+      const previous = this.robotMapVersions.get(key);
+      if (mission.userPmapvId) this.robotMapVersions.set(key, mission.userPmapvId);
+      const known = device.getActiveMapVersion();
+      const pmapKnown = known.pmapId === mission.pmapId || known.maps.some((m) => m.pmapId === mission.pmapId);
+      if (!pmapKnown) {
+        void this.resyncCloudRooms(blid, `robot used map ${mission.pmapId}, which isn't in the config`);
+      } else if (previous && mission.userPmapvId && previous !== mission.userPmapvId) {
+        void this.resyncCloudRooms(blid, `map version changed ${previous} → ${mission.userPmapvId}`);
+      }
+    });
+    let lastError = 0;
+    connection.on('stateUpdate', (status: RoombaStatus) => {
+      if (status.errorCode === MAP_VERSION_ERROR && lastError !== MAP_VERSION_ERROR) {
+        this.log.warn(`[${blid}] Robot reported error ${MAP_VERSION_ERROR} (map out of date).`);
+        if (this.cloudRoomSyncEnabled()) void this.resyncCloudRooms(blid, `error ${MAP_VERSION_ERROR}`, true);
+      }
+      lastError = status.errorCode;
+    });
+  }
+
+  /** Persist the local room catalog so captures survive restarts. */
+  private async restoreLocalCaptures(blid: string, connection: RoombaConnection): Promise<void> {
+    const storageKey = `discoveredRooms:${blid}`;
+    try {
+      await this.ready;
+      const stored = await this.context?.get<DiscoveredMap[]>(storageKey, []);
+      if (stored && stored.length > 0) {
+        connection.seedDiscoveredMaps(stored);
+        const count = stored.reduce((n, m) => n + (m.regions?.length ?? 0), 0);
+        this.log.debug(`[${blid}] Restored ${count} locally captured region(s) from storage.`);
+      }
+    } catch (err) {
+      this.log.debug(`[${blid}] Could not restore captured rooms: ${err}`);
+    }
+    connection.on('roomsDiscovered', (maps: DiscoveredMap[]) => {
+      this.context?.set(storageKey, maps).catch((err: unknown) => this.log.debug(`Could not persist captured rooms: ${err}`));
+    });
+  }
+
   private async setupDevice(deviceConfig: RoombaDeviceConfig): Promise<void> {
     const blid = deviceConfig.blid;
     this.log.info(`Setting up Roomba ${deviceConfig.name ?? blid}`);
 
     const connection = new RoombaConnection(deviceConfig, this.log);
     this.connections.set(blid, connection);
+    await this.restoreLocalCaptures(blid, connection);
 
     // Connect first so we can classify the robot by SKU BEFORE building the Matter
     // device — supported clean modes depend on family (vacuum/swappable/combo/mop)
@@ -357,6 +628,8 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       deviceConfig.useExtendedBasicInformation ?? false,
     );
     this.roombaDevices.set(blid, roombaDevice);
+    this.appliedRoomSignature.set(blid, this.roomSignature(deviceConfig));
+    this.watchForMapChanges(blid, connection, roombaDevice);
     this.log.info(
       `[${deviceConfig.name ?? blid}] Exposing robot in ${serverMode ? 'server (standalone Matter device)' : 'bridged (under Matterbridge aggregator)'} mode`,
     );
@@ -421,34 +694,16 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     );
   }
 
-  /**
-   * Pretty-print the accumulated room discoveries in a form the user can drop straight
-   * into the plugin config under `rooms`. Named regions keep type `rid`; everything else
-   * is labelled a placeholder so the user knows to rename it.
-   */
+  /** Summarize the captured room catalog (discoverRooms logging). */
   private logDiscoveredRooms(deviceLabel: string, maps: DiscoveredMap[]): void {
     for (const map of maps) {
-      const lines: string[] = [];
-      lines.push(
-        `[${deviceLabel}] Discovered ${map.regions.length} room(s) on map ${map.pmapId}. ` +
-          `Paste the block below into this device's config (under "devices[].") and rename each room:`,
+      const regions = map.regions
+        .map((r) => `${r.regionId}${r.type !== 'rid' ? `(${r.type})` : ''}${r.seenAloneAt ? '*' : ''}`)
+        .join(', ');
+      this.log.info(
+        `[${deviceLabel}] Captured ${map.regions.length} region(s) on map ${map.pmapId}: ${regions} ` +
+          `(* = cleaned alone, so easy to identify). Use "Save rooms captured from cleans" to add them to the config.`,
       );
-      lines.push(`  "pmapId": ${JSON.stringify(map.pmapId)},`);
-      if (map.userPmapvId) {
-        lines.push(`  "userPmapvId": ${JSON.stringify(map.userPmapvId)},`);
-      }
-      lines.push(`  "rooms": [`);
-      map.regions.forEach((region, i) => {
-        const comma = i === map.regions.length - 1 ? '' : ',';
-        const areaId = toAreaId(region.regionId);
-        lines.push(
-          `    { "areaId": ${areaId}, "regionId": ${JSON.stringify(region.regionId)}, ` +
-            `"regionType": ${JSON.stringify(region.type)}, ` +
-            `"name": "Room ${region.regionId} (rename me)", "type": null }${comma}`,
-        );
-      });
-      lines.push(`  ]`);
-      this.log.info(lines.join('\n'));
     }
   }
 
@@ -504,6 +759,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       this.config = config;
     }
     await this.processOneShotActions('config save');
+    await this.applyRoomEditsLive();
   }
 
   /**
@@ -526,6 +782,12 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       await this.runApplyDiscoveredRooms();
       cfg.applyDiscoveredRooms = false;
       dirty = true;
+    }
+    if (cfg.refreshCloudRooms) {
+      this.log.info(`Running one-shot action "refreshCloudRooms" (trigger: ${trigger})…`);
+      cfg.refreshCloudRooms = false;
+      dirty = true;
+      await this.runRefreshCloudRooms();
     }
     if (dirty) {
       try {
@@ -591,6 +853,32 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     }
   }
 
+  private async runRefreshCloudRooms(): Promise<void> {
+    if (!this.ensureCloudClient()) {
+      this.log.warn('Refresh rooms from iRobot cloud: set cloud.email / cloud.password first.');
+      this.notifyUser('Roomba: add your iRobot account under "cloud" to read rooms from the iRobot app.', 'warning');
+      return;
+    }
+    if (this.platformConfig.cloudRoomSync === false) {
+      this.log.warn('Refresh rooms from iRobot cloud: cloudRoomSync is off.');
+      this.notifyUser('Roomba: turn on "Sync rooms from the iRobot app" first.', 'warning');
+      return;
+    }
+    if (this.connections.size === 0) {
+      this.notifyUser('Roomba: no robots connected.', 'warning');
+      return;
+    }
+    for (const blid of this.connections.keys()) {
+      await this.resyncCloudRooms(blid, 'manual refresh', true);
+    }
+  }
+
+  /**
+   * Merge rooms captured locally (from missions started in the iRobot app or
+   * on the robot) into the device configs, persist, and push them to Matter
+   * live. For users without cloud credentials; with cloud sync on, the cloud
+   * already provides every room with its real name.
+   */
   private async runApplyDiscoveredRooms(): Promise<void> {
     const cfg = this.platformConfig;
     cfg.devices = cfg.devices ?? [];
@@ -611,136 +899,45 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       }
     }
 
-    const devices = cfg.devices;
-    if (devices.length === 0) {
+    if (cfg.devices.length === 0) {
       this.log.warn('Apply discovered rooms: no devices configured and no robots connected.');
       this.notifyUser('Roomba: no robots connected — nothing to save rooms for.', 'warning');
       return;
     }
 
-    let updatedAny = false;
-    for (const deviceConfig of devices) {
+    const changed: RoombaDeviceConfig[] = [];
+    for (const deviceConfig of cfg.devices) {
       const connection = this.connections.get(deviceConfig.blid);
       if (!connection) continue;
+      const label = deviceConfig.name ?? deviceConfig.blid;
       const discovered = connection.getDiscoveredMaps();
       if (discovered.length === 0) {
         this.log.warn(
-          `[${deviceConfig.name ?? deviceConfig.blid}] No rooms captured yet. ` +
-            `Start a clean of one or more rooms from the iRobot app (capture is automatic — ` +
-            `no discoverRooms toggle needed), wait a few seconds, then click this again. ` +
-            `Tip: enable discoverRooms to log which region id belongs to which room.`,
+          `[${label}] No rooms captured yet. Clean a room from the iRobot app (capture is automatic), ` +
+            `wait a few seconds, then click this again. Cleaning rooms ONE AT A TIME makes them easy to name: ` +
+            `each gets a placeholder like "Room 3 (cleaned alone Dec 19 14:02)".`,
         );
-        this.notifyUser(
-          `Roomba ${deviceConfig.name ?? ''}: no rooms captured yet — run a room clean from the iRobot app first, then retry.`,
-          'warning',
-        );
+        this.notifyUser(`Roomba ${label}: no rooms captured yet — clean a room from the iRobot app first, then retry.`, 'warning');
         continue;
       }
-
-      const deviceLabel = deviceConfig.name ?? deviceConfig.blid;
-      if (discovered.length === 1) {
-        // Single-map case: use the top-level `pmapId`/`userPmapvId` and keep the
-        // config shape simple. Preserve any previously user-renamed room names.
-        const only = discovered[0];
-        deviceConfig.pmapId = only.pmapId;
-        if (only.userPmapvId) deviceConfig.userPmapvId = only.userPmapvId;
-        // Explicit single-map mode: clear any `maps` array left over from an
-        // earlier multi-map discovery.
-        deviceConfig.maps = [];
-
-        const existingByAreaId = new Map((deviceConfig.rooms ?? []).map((r) => [r.areaId, r]));
-        deviceConfig.rooms = only.regions.map((region) => {
-          const areaId = toAreaId(region.regionId);
-          const existing = existingByAreaId.get(areaId);
-          return {
-            areaId,
-            regionId: region.regionId,
-            regionType: region.type,
-            name: existing?.name ?? `Room ${region.regionId}`,
-            type: existing?.type,
-            floor: existing?.floor,
-          };
-        });
-        updatedAny = true;
-        this.log.info(
-          `[${deviceLabel}] Saved ${deviceConfig.rooms.length} room(s) from pmap ${only.pmapId}. ` +
-            `Rename them in the config UI, then restart the plugin.`,
-        );
-        continue;
-      }
-
-      // Multi-map case: build a `maps[]` array and tag each room with its owning
-      // mapId. Preserve existing `maps` entries (to keep user-chosen names + ids)
-      // by matching on `pmapId`; assign fresh mapIds to any newly-seen pmaps.
-      const existingMapByPmap = new Map((deviceConfig.maps ?? []).map((m) => [m.pmapId, m]));
-      const usedMapIds = new Set(
-        (deviceConfig.maps ?? []).map((m) => m.mapId).filter((id): id is number => typeof id === 'number'),
-      );
-      const nextMapId = (): number => {
-        let id = 1;
-        while (usedMapIds.has(id)) id++;
-        usedMapIds.add(id);
-        return id;
-      };
-
-      const newMaps = discovered.map((disc, idx) => {
-        const existing = existingMapByPmap.get(disc.pmapId);
-        const mapId = existing?.mapId ?? nextMapId();
-        return {
-          mapId,
-          name: existing?.name ?? `Map ${idx + 1}`,
-          pmapId: disc.pmapId,
-          userPmapvId: disc.userPmapvId,
-        };
-      });
-      const pmapToMatterMapId = new Map(newMaps.map((m) => [m.pmapId, m.mapId]));
-
-      const existingByAreaId = new Map((deviceConfig.rooms ?? []).map((r) => [r.areaId, r]));
-      const newRooms: typeof deviceConfig.rooms = [];
-      for (const disc of discovered) {
-        const matterMapId = pmapToMatterMapId.get(disc.pmapId);
-        for (const region of disc.regions) {
-          const areaId = toAreaId(region.regionId);
-          const existing = existingByAreaId.get(areaId);
-          newRooms.push({
-            areaId,
-            regionId: region.regionId,
-            regionType: region.type,
-            name: existing?.name ?? `Room ${region.regionId}`,
-            type: existing?.type,
-            floor: existing?.floor,
-            mapId: existing?.mapId ?? matterMapId,
-          });
-        }
-      }
-
-      deviceConfig.maps = newMaps;
-      deviceConfig.rooms = newRooms;
-      // Top-level pmapId is unused in multi-map mode — clear for clarity.
-      // (If user reverts to a single floor later, discovery will rewrite this.)
-      delete deviceConfig.pmapId;
-      delete deviceConfig.userPmapvId;
-      updatedAny = true;
-      this.log.info(
-        `[${deviceLabel}] Saved ${newRooms.length} room(s) across ${newMaps.length} map(s): ` +
-          newMaps.map((m) => `${m.name} (pmap ${m.pmapId})`).join(', ') +
-          '. Rename maps and rooms in the config UI, then restart the plugin.',
-      );
+      const result = mergeLocalCaptures(deviceConfig, discovered);
+      this.assignRoomFields(deviceConfig, result);
+      this.logSyncResult(label, 'Saved captured rooms', result);
+      changed.push(deviceConfig);
     }
 
-    if (updatedAny) {
-      try {
-        this.saveConfig(this.platformConfig);
-        this.log.info('Config saved. Restart the plugin for room changes to take effect.');
-        this.notifyUser(
-          'Roomba: rooms saved to config. Rename them in the plugin settings, then restart to expose them to Matter.',
-          'success',
-        );
-      } catch (err) {
-        this.log.error(`Failed to save config: ${err}`);
-        this.notifyUser('Roomba: saving discovered rooms failed — see the log.', 'error');
-      }
+    if (changed.length === 0) return;
+    try {
+      this.saveConfig(cfg);
+    } catch (err) {
+      this.log.error(`Failed to save config: ${err}`);
+      this.notifyUser('Roomba: saving discovered rooms failed — see the log.', 'error');
+      return;
     }
+    for (const entry of changed) {
+      await this.applyRoomsLive(entry.blid, entry, 'captured rooms');
+    }
+    this.notifyUser('Roomba: rooms saved. Rename them in the plugin settings — changes apply as soon as you save.', 'success');
   }
 
   override async onShutdown(reason?: string): Promise<void> {
