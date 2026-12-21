@@ -46,6 +46,12 @@ export interface RoomSyncResult extends DeviceRoomConfig {
   changes: string[];
   /** True if anything Matter controllers see (rooms, names, types, maps) changed. */
   areasChanged: boolean;
+  /**
+   * Maps the cloud returned that were left out because the user never saved
+   * them in the iRobot app (no `user_pmapv_id`): robot-started maps from
+   * partial or abandoned mapping runs. Rooms on them can't be cleaned by id.
+   */
+  skippedMaps: CloudMap[];
 }
 
 /** Names the plugin generates before a user (or the cloud) names a room. */
@@ -100,11 +106,18 @@ function visibleSignature(cfg: DeviceRoomConfig): string {
   return JSON.stringify({ rooms, maps });
 }
 
-export function mergeCloudMaps(device: DeviceRoomConfig, cloudMaps: CloudMap[]): RoomSyncResult {
-  const maps = cloudMaps.filter((m) => m.pmapId && m.regions.length > 0);
+export function mergeCloudMaps(
+  device: DeviceRoomConfig,
+  cloudMaps: CloudMap[],
+  opts: { requireSavedMap?: boolean } = {},
+): RoomSyncResult {
+  const requireSaved = opts.requireSavedMap ?? true;
+  const withRooms = cloudMaps.filter((m) => m.pmapId && m.regions.length > 0);
+  const maps = requireSaved ? withRooms.filter((m) => m.userPmapvId) : withRooms;
+  const skippedMaps = requireSaved ? withRooms.filter((m) => !m.userPmapvId) : [];
   const changes: string[] = [];
   if (maps.length === 0) {
-    return { ...device, changes, areasChanged: false };
+    return { ...device, changes, areasChanged: false, skippedMaps };
   }
   const multi = maps.length > 1;
 
@@ -233,7 +246,7 @@ export function mergeCloudMaps(device: DeviceRoomConfig, cloudMaps: CloudMap[]):
   newRooms.push(...manualRooms);
 
   // --- Map/version bookkeeping ------------------------------------------------
-  const result: RoomSyncResult = { ...device, rooms: newRooms, changes, areasChanged: false };
+  const result: RoomSyncResult = { ...device, rooms: newRooms, changes, areasChanged: false, skippedMaps };
   if (multi) {
     result.maps = newMaps;
     delete result.pmapId;
@@ -290,6 +303,8 @@ export function placeholderName(region: LocalMap['regions'][number]): string {
  */
 export function mergeLocalCaptures(device: DeviceRoomConfig, captured: LocalMap[]): RoomSyncResult {
   const maps = captured.filter((m) => m.pmapId && m.regions.length > 0);
+  // Captured maps are ones the robot actually cleaned by room, so they're
+  // real even when no version was reported.
   const asCloud: CloudMap[] = maps.map((m) => ({
     pmapId: m.pmapId,
     userPmapvId: m.userPmapvId,
@@ -324,7 +339,7 @@ export function mergeLocalCaptures(device: DeviceRoomConfig, captured: LocalMap[
   const hintByRegion = new Map<string, string>(
     maps.flatMap((m) => m.regions.map((r): [string, string] => [`${r.type === 'zid' ? 'zid' : 'rid'}|${r.regionId}`, placeholderName(r)])),
   );
-  const merged = mergeCloudMaps(device, asCloud);
+  const merged = mergeCloudMaps(device, asCloud, { requireSavedMap: false });
   const changes: string[] = [];
   merged.rooms = (merged.rooms ?? []).map((room) => {
     if (!room.regionId) return room;

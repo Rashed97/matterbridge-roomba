@@ -133,6 +133,33 @@ describe('mergeCloudMaps', () => {
     expect(second.areasChanged).toBe(false);
   });
 
+  it('skips maps never saved in the iRobot app (no user_pmapv_id)', () => {
+    const r = mergeCloudMaps({}, [
+      { pmapId: 'MAIN', userPmapvId: 'v1', name: 'Main Floor', regions: [rid('1', 'Kitchen')] },
+      { pmapId: 'JUNK', name: '', regions: [rid('0', ''), rid('1', '')] },
+    ]);
+    expect(r.pmapId).toBe('MAIN');
+    expect(r.maps).toEqual([]);
+    expect(r.rooms!.map((x) => x.name)).toEqual(['Kitchen']);
+    expect(r.skippedMaps.map((m) => m.pmapId)).toEqual(['JUNK']);
+  });
+
+  it('drops rooms of a map that turned out to be unsaved, keeping the saved map\'s ids', () => {
+    const first = mergeCloudMaps({}, [
+      { pmapId: 'MAIN', userPmapvId: 'v1', name: 'Main Floor', regions: [rid('1', 'Kitchen'), rid('2', 'Den')] },
+      { pmapId: 'JUNK', userPmapvId: 'x', regions: [rid('0', '')] },
+    ]);
+    const kitchenId = first.rooms!.find((x) => x.name === 'Kitchen')!.areaId;
+    const second = mergeCloudMaps(first, [
+      { pmapId: 'MAIN', userPmapvId: 'v1', name: 'Main Floor', regions: [rid('1', 'Kitchen'), rid('2', 'Den')] },
+      { pmapId: 'JUNK', regions: [rid('0', '')] },
+    ]);
+    expect(second.maps).toEqual([]);
+    expect(second.rooms!.map((x) => x.name)).toEqual(['Kitchen', 'Den']);
+    expect(second.rooms!.find((x) => x.name === 'Kitchen')!.areaId).toBe(kitchenId);
+    expect(second.rooms!.every((x) => x.mapId === undefined)).toBe(true);
+  });
+
   it('ignores an empty cloud answer', () => {
     const device = { pmapId: 'P1', rooms: [{ areaId: 1, regionId: '1', name: 'Kitchen' }] };
     const r = mergeCloudMaps(device, [{ pmapId: 'P1', regions: [] }]);

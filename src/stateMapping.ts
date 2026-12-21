@@ -197,6 +197,7 @@ function mapErrorCode(
     case 20: // Robot can't get back to the dock
     case 21: // Dock not found
     case 43: // Close to dock but can't seat
+    case 1010: // j-series: can no longer detect or reach the dock during a mission
       return { errorStateId: RvcOperationalState.ErrorState.FailedToFindChargingDock };
 
     // Catch-all for internal / hardware / cancellation errors.

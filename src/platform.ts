@@ -380,6 +380,18 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       return undefined;
     }
     const result = mergeCloudMaps(target, cloudMaps);
+    if (result.skippedMaps.length > 0) {
+      this.log.info(
+        `[${label}] Ignored ${result.skippedMaps.length} map(s) that were never saved in the iRobot app ` +
+          `(robot-started or unfinished mapping runs): ` +
+          result.skippedMaps.map((m) => `${m.name || m.pmapId} (${m.regions.length} room(s))`).join(', ') +
+          `. Save or delete them in the iRobot app.`,
+      );
+    }
+    if (result.changes.length === 0 && result.rooms === target.rooms) {
+      this.log.warn(`[${label}] None of the robot's maps has been saved in the iRobot app yet, so there are no rooms to sync.`);
+      return undefined;
+    }
     this.assignRoomFields(target, result);
     this.lastCloudSync.set(target.blid, Date.now());
     return result;

@@ -63,6 +63,18 @@ stay in sync, and every room edit applies without a restart.
 
 ### Fixed
 
+- **Robot-started maps no longer flood the room list.** The cloud also
+  returns maps from unfinished or abandoned mapping runs that were never
+  saved in the iRobot app (no `user_pmapv_id`, no name). They're skipped
+  (and logged) — their rooms can't be cleaned by id anyway. Seen on a j8
+  with one real map and three such leftovers.
+- **Error 1010** (j-series: can't find or reach the dock) now maps to
+  Matter's `FailedToFindChargingDock` instead of the generic
+  `UnableToCompleteOperation`.
+- **Unhandled `ECONNRESET` on shutdown.** Disconnecting removed every
+  listener on the MQTT client, including dorita980's own error swallower, so
+  the robot's socket reset after disconnect surfaced as an unhandled
+  exception in matterbridge.
 - Two rooms on different floors with the same region id, or a room and a
   zone with the same id, no longer collide on one Matter area id.
 - Duplicate room or map names no longer make matter.js reject the room

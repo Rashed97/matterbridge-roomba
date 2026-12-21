@@ -133,6 +133,7 @@ describe('errorCodeToMatterError', () => {
 
   it('clear', () => {
     expect(errorCodeToMatterError(0).errorStateId).toBe(ES.NoError);
+    expect(errorCodeToMatterError(1010).errorStateId).toBe(ES.FailedToFindChargingDock);
   });
 
   it('always carries the optional text fields as explicit undefined so a matter.js struct patch clears stale text', () => {

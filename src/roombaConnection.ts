@@ -543,6 +543,11 @@ export class RoombaConnection extends EventEmitter {
     if (!this.robot) return;
     try {
       this.robot.removeAllListeners();
+      // The dorita980 robot IS the mqtt client; removeAllListeners() also
+      // stripped dorita980's own no-op 'error' handler. Without one, a late
+      // socket reset from the robot after end() (common on shutdown) became
+      // an unhandled ECONNRESET in matterbridge.
+      this.robot.on('error', () => {});
     } catch {
       // ignore
     }
