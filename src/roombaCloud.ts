@@ -546,7 +546,9 @@ interface PmapsRegionJson {
 interface PmapsEntryJson {
   pmap_id?: string;
   user_pmapv_id?: string;
+  active_pmapv_id?: string;
   active_pmapv_details?: {
+    active_pmapv?: { pmapv_id?: string };
     map_header?: { name?: string };
     regions?: PmapsRegionJson[];
     zones?: PmapsRegionJson[];
@@ -558,35 +560,54 @@ interface PmapsEntryJson {
  * Tolerates a bare array or `{ pmaps: [...] }`, and `active_pmapv_details: null`
  * (a map the cloud hasn't processed yet — returned with no rooms).
  */
+function toCloudRegion(r: PmapsRegionJson | undefined, kind: 'rid' | 'zid'): CloudRegion | null {
+  if (r?.id === undefined || r.id === null || `${r.id}` === '') return null;
+  return { id: `${r.id}`, name: (r.name ?? '').trim(), kind, regionType: kind === 'rid' ? r.region_type : undefined };
+}
+
+function regionsOf(details: { regions?: PmapsRegionJson[]; zones?: PmapsRegionJson[] } | undefined): CloudRegion[] {
+  return [
+    ...(details?.regions ?? []).map((r) => toCloudRegion(r, 'rid')),
+    ...(details?.zones ?? []).map((r) => toCloudRegion(r, 'zid')),
+  ].filter((r): r is CloudRegion => r !== null);
+}
+
 export function parsePmaps(body: unknown): CloudMap[] {
   const list: PmapsEntryJson[] = Array.isArray(body)
     ? body
     : Array.isArray((body as { pmaps?: unknown })?.pmaps)
       ? (body as { pmaps: PmapsEntryJson[] }).pmaps
       : [];
-  const toRegion = (r: PmapsRegionJson, kind: 'rid' | 'zid'): CloudRegion | null => {
-    if (r?.id === undefined || r.id === null || `${r.id}` === '') return null;
-    return { id: `${r.id}`, name: (r.name ?? '').trim(), kind, regionType: kind === 'rid' ? r.region_type : undefined };
-  };
   const maps: CloudMap[] = [];
   for (const entry of list) {
     if (!entry?.pmap_id) continue;
     const details = entry.active_pmapv_details ?? undefined;
-    const regions = [
-      ...(details?.regions ?? []).map((r) => toRegion(r, 'rid')),
-      ...(details?.zones ?? []).map((r) => toRegion(r, 'zid')),
-    ].filter((r): r is CloudRegion => r !== null);
-    maps.push({ pmapId: entry.pmap_id, userPmapvId: entry.user_pmapv_id, name: details?.map_header?.name, regions });
+    maps.push({
+      pmapId: entry.pmap_id,
+      userPmapvId: entry.user_pmapv_id,
+      name: details?.map_header?.name,
+      regions: regionsOf(details),
+      robotPmapvId: details?.active_pmapv?.pmapv_id ?? entry.active_pmapv_id,
+    });
   }
   return maps;
 }
 
-/** Fetch one robot's maps + rooms with an existing session. */
-export async function fetchCloudMaps(session: RoombaCloudSession, blid: string): Promise<CloudMap[]> {
+/**
+ * Rooms and zones from a map-version document (`.../versions/<v>/umf`).
+ * The document holds `maps: [{ regions, zones, ... }]` with the same
+ * `{ id, name, region_type }` entries as the pmaps summary.
+ */
+export function parseUmfRegions(body: unknown): CloudRegion[] | undefined {
+  const map = (body as { maps?: Array<{ regions?: PmapsRegionJson[]; zones?: PmapsRegionJson[] }> })?.maps?.[0];
+  if (!map || !Array.isArray(map.regions)) return undefined;
+  return regionsOf(map);
+}
+
+async function signedGet(session: RoombaCloudSession, url: string, what: string): Promise<unknown> {
   if (!session.aws) {
     throw new RoombaCloudError('unexpected_response', 'iRobot login did not return API credentials; cannot read maps.');
   }
-  const url = `${session.httpBaseAuth}/v1/${encodeURIComponent(blid)}/pmaps?activeDetails=2&visible=true`;
   const headers = signAwsGet({
     url,
     region: session.awsRegion,
@@ -600,15 +621,44 @@ export async function fetchCloudMaps(session: RoombaCloudSession, blid: string):
     headers: { ...headers, Accept: 'application/json', 'User-Agent': 'aws-sdk-iOS/2.27.6 iOS/18.0.1 en_US' },
   });
   if (status === 401 || status === 403) {
-    throw new RoombaCloudError('auth_expired', `iRobot maps API refused the request (HTTP ${status}).`, { statusCode: status });
+    throw new RoombaCloudError('auth_expired', `iRobot ${what} API refused the request (HTTP ${status}).`, { statusCode: status });
   }
   if (status === 429) {
     throw new RoombaCloudError('rate_limited', 'iRobot is rate-limiting this account; try again later.', { statusCode: status });
   }
   if (status !== 200) {
-    throw new RoombaCloudError('unexpected_response', `iRobot maps API returned HTTP ${status}.`, { statusCode: status, details: body });
+    throw new RoombaCloudError('unexpected_response', `iRobot ${what} API returned HTTP ${status}.`, { statusCode: status, details: body });
   }
-  return parsePmaps(body);
+  return body;
+}
+
+/** Fetch one robot's maps + rooms with an existing session. */
+export async function fetchCloudMaps(session: RoombaCloudSession, blid: string): Promise<CloudMap[]> {
+  const base = `${session.httpBaseAuth}/v1/${encodeURIComponent(blid)}/pmaps`;
+  const maps = parsePmaps(await signedGet(session, `${base}?activeDetails=2&visible=true`, 'maps'));
+
+  // The summary's room list comes from the robot's LATEST map version, but
+  // room cleans are sent with the version the user saved. When the robot has
+  // updated the map on its own (found a new area, re-split a room) and the
+  // update hasn't been reviewed in the iRobot app, rooms that exist only in
+  // that update can't be cleaned — the robot drives off and comes straight
+  // back. Read the saved version's own room list instead.
+  for (const map of maps) {
+    if (!map.userPmapvId || !map.robotPmapvId || map.robotPmapvId === map.userPmapvId) continue;
+    const url = `${base}/${encodeURIComponent(map.pmapId)}/versions/${encodeURIComponent(map.userPmapvId)}/umf?activeDetails=2`;
+    const saved = parseUmfRegions(await signedGet(session, url, 'map version'));
+    if (!saved) continue; // unexpected shape: keep the summary's list
+    const key = (r: CloudRegion): string => `${r.kind}|${r.id}`;
+    const savedKeys = new Set(saved.map(key));
+    map.unsavedRegions = map.regions.filter((r) => !savedKeys.has(key(r)));
+    // Names/types: prefer the summary's (latest edits), fall back to saved.
+    const latest = new Map(map.regions.map((r) => [key(r), r]));
+    map.regions = saved.map((r) => {
+      const l = latest.get(key(r));
+      return l ? { ...r, name: l.name || r.name, regionType: l.regionType ?? r.regionType } : r;
+    });
+  }
+  return maps;
 }
 
 /**

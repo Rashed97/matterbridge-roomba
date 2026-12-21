@@ -95,6 +95,7 @@ describe('parsePmaps', () => {
       pmapId: 'PMAP1',
       userPmapvId: '240101T000000',
       name: 'Downstairs',
+      robotPmapvId: '240101T000000',
       regions: [
         { id: '1', name: 'Kitchen', kind: 'rid', regionType: 'kitchen' },
         { id: '7', name: '', kind: 'rid', regionType: 'living_room' },
@@ -152,6 +153,47 @@ describe('RoombaCloudClient', () => {
     await expect(client.getMaps('BLID1')).rejects.toBeInstanceOf(RoombaCloudError);
     expect(mockFetch.mock.calls.length).toBe(calls);
     expect(client.blockedReason).toMatch(/^gigya_(invalid_credentials|captcha_required)/);
+  });
+
+  it("uses the saved map version's rooms when the robot has an unsaved update", async () => {
+    stubLogin();
+    // Summary: robot's latest version (R2) has a new region 6 the user never saved.
+    mockFetch.mockResolvedValueOnce(
+      json(200, [
+        {
+          pmap_id: 'P1',
+          user_pmapv_id: 'U1',
+          active_pmapv_details: {
+            active_pmapv: { pmap_id: 'P1', pmapv_id: 'R2', creator: 'robot' },
+            map_header: { name: 'Main Floor' },
+            regions: [
+              { id: '1', name: 'Kitchen', region_type: 'kitchen' },
+              { id: '6', name: '', region_type: 'unspecified' },
+            ],
+            zones: [{ id: '0', name: 'Pantry' }],
+          },
+        },
+      ]),
+    );
+    // Saved version U1: no region 6.
+    mockFetch.mockResolvedValueOnce(
+      json(200, { maps: [{ regions: [{ id: '1', name: 'Kitchen', region_type: 'kitchen' }], zones: [{ id: '0', name: 'Pantry' }] }] }),
+    );
+    const client = new RoombaCloudClient({ email: 'a@b.com', password: 'x' });
+    const [map] = await client.getMaps('BLID1');
+    expect(mockFetch.mock.calls[4][0]).toBe(
+      'https://auth2.prod.iot.irobotapi.com/v1/BLID1/pmaps/P1/versions/U1/umf?activeDetails=2',
+    );
+    expect(map.regions.map((r) => `${r.kind}${r.id}`)).toEqual(['rid1', 'zid0']);
+    expect(map.unsavedRegions!.map((r) => r.id)).toEqual(['6']);
+  });
+
+  it('skips the version lookup when the robot and saved versions match', async () => {
+    stubLogin();
+    mockFetch.mockResolvedValueOnce(json(200, PMAPS));
+    const client = new RoombaCloudClient({ email: 'a@b.com', password: 'x' });
+    await client.getMaps('BLID1');
+    expect(mockFetch).toHaveBeenCalledTimes(4);
   });
 
   it('reports rate limiting distinctly', async () => {

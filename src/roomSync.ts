@@ -31,6 +31,17 @@ export interface CloudMap {
   /** Floor/map name from the iRobot app. */
   name?: string;
   regions: CloudRegion[];
+  /**
+   * The robot's own latest map version. When it differs from `userPmapvId`
+   * the robot has updated the map (e.g. found a new area) and the user hasn't
+   * reviewed/saved that update in the iRobot app yet.
+   */
+  robotPmapvId?: string;
+  /**
+   * Regions that exist only in the robot's unsaved update. Not cleanable —
+   * room cleans are sent with the saved version — so they're left out.
+   */
+  unsavedRegions?: CloudRegion[];
 }
 
 /** The room-related slice of a device config that a sync reads and rewrites. */

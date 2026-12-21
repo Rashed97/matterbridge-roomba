@@ -379,6 +379,16 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       );
       return undefined;
     }
+    for (const m of cloudMaps) {
+      if (m.userPmapvId && m.unsavedRegions && m.unsavedRegions.length > 0) {
+        this.log.info(
+          `[${label}] Map "${m.name || m.pmapId}" has an update from the robot that hasn't been saved in the iRobot app; ` +
+            `left out ${m.unsavedRegions.length} area(s) that exist only in that update (they can't be cleaned until it's saved): ` +
+            m.unsavedRegions.map((r) => `${r.kind === 'zid' ? 'zone' : 'region'} ${r.id}${r.name ? ` "${r.name}"` : ''}`).join(', ') +
+            '.',
+        );
+      }
+    }
     const result = mergeCloudMaps(target, cloudMaps);
     if (result.skippedMaps.length > 0) {
       this.log.info(

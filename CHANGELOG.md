@@ -68,6 +68,14 @@ stay in sync, and every room edit applies without a restart.
   saved in the iRobot app (no `user_pmapv_id`, no name). They're skipped
   (and logged) — their rooms can't be cleaned by id anyway. Seen on a j8
   with one real map and three such leftovers.
+- **Rooms from an unsaved robot map update are left out.** The cloud's
+  room summary comes from the robot's latest map version, but room cleans
+  are sent with the version saved in the iRobot app. When the robot has
+  updated the map on its own (e.g. a phantom 17 m strip from a mapping
+  glitch) the extra regions appeared as rooms that couldn't be cleaned —
+  the robot drove off and came straight back. The plugin now reads the saved
+  version's room list (`/versions/<user_pmapv_id>/umf`) when the two
+  versions differ and logs the areas it left out.
 - **Error 1010** (j-series: can't find or reach the dock) now maps to
   Matter's `FailedToFindChargingDock` instead of the generic
   `UnableToCompleteOperation`.
