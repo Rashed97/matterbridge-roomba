@@ -169,6 +169,11 @@ export interface RoombaDeviceConfig {
    */
   verboseState?: boolean;
   /**
+   * Overrides automatic detection of what the robot can do, which decides the
+   * clean modes offered. Default `auto`.
+   */
+  robotType?: 'auto' | 'vacuum' | 'swappable' | 'combo' | 'mop';
+  /**
    * Populate `NetworkCommissioning` cluster + `GeneralDiagnostics.NetworkInterfaces`
    * on the Matter root node with the VACUUM'S own Wi-Fi info (SSID, MAC, Type=WiFi)
    * instead of leaving matter.js's auto-populated host-NIC defaults in place.
@@ -361,6 +366,39 @@ export type RoombaFamily =
   /** Unknown SKU — default to vacuum-only to avoid surfacing a mop option that doesn't work. */
   | 'unknown';
 
+/** True once the robot has reported any water-tank or mop-pad field. */
+export function reportsMopHardware(state: RobotState): boolean {
+  return state.tankLvl !== undefined || state.mopReady !== undefined || state.detectedPad !== undefined;
+}
+
+/**
+ * Classify a robot into a cleaning-mode family. This drives which Matter
+ * `RvcCleanMode` options are advertised, which is fixed at startup.
+ *
+ * - `m*` (Braava): mop-only.
+ * - `j5`/`j6`/`i5`/`i6` etc.: the mop reservoir is a swap-in for the dust bin,
+ *   so the tank fields come and go with it. The SKU decides, not live state.
+ * - `j7`/`j8`/`j9`/`s9`/`i7`…: sold both with and without a mop under the same
+ *   SKU prefix. Combos report tank/pad fields; vacuum-only units never do
+ *   (confirmed on a j8, sku j855020), so those fields decide.
+ *
+ * The `robotType` config option overrides all of this.
+ */
+export function classifyRobotFamily(
+  state: RobotState,
+  config: { model?: string; robotType?: RoombaDeviceConfig['robotType'] } = {},
+): RoombaFamily {
+  if (config.robotType && config.robotType !== 'auto') return config.robotType;
+  const sku = (state.sku ?? config.model ?? '').toString().toLowerCase();
+  const hasMop = reportsMopHardware(state);
+  if (sku.startsWith('m')) return 'mop';
+  if (/^j[1-6]/.test(sku) || /^i[56]/.test(sku)) return 'swappable';
+  if (/^i[1-4]/.test(sku)) return hasMop ? 'swappable' : 'vacuum';
+  if (hasMop) return 'combo';
+  if (/^[jsi]\d/.test(sku) || /^\d{3}/.test(sku)) return 'vacuum';
+  return 'unknown';
+}
+
 /**
  * Snapshot of the currently-installed cleaning tool, derived from MQTT state.
  * Used alongside `RoombaFamily` to decide which modes are currently *available*
@@ -381,6 +419,8 @@ export interface RoombaInstalledTool {
 export interface RoombaStatus {
   running: boolean;
   charging: boolean;
+  /** On the dock: charging, or the dock is emptying the bin (`phase=evac`). */
+  docked: boolean;
   docking: boolean;
   paused: boolean;
   stuck: boolean;
@@ -411,7 +451,12 @@ export interface RoombaStatus {
   installedTool: RoombaInstalledTool;
 }
 
+/** Braava `rankOverlap` values; same ones Home Assistant's roomba integration uses. */
+const MOP_OVERLAP_STANDARD = 67;
+const MOP_OVERLAP_DEEP = 85;
+
 export class RoombaConnection extends EventEmitter {
+  private overlapBeforeDeep: number | undefined;
   private robot: Local | null = null;
   private cipherIndex = 0;
   private connected = false;
@@ -804,48 +849,26 @@ export class RoombaConnection extends EventEmitter {
     };
   }
 
-  /**
-   * Classify the robot into a cleaning-mode family based on its SKU. This drives
-   * which Matter `RvcCleanMode` options the plugin advertises at startup.
-   *
-   * Roomba SKUs follow the pattern `<letter><digits><modifiers>`:
-   *   - j5*, j6*, i7+ (pre-Combo): bin standard, mop reservoir is a sold-separately swap.
-   *   - j7/j9 with "Combo" marker: integrated bin+tank, auto-switches per surface.
-   *   - m6, m8 (Braava): mop-only.
-   *   - i1-i4, 600/700/800/900 series, s9: vacuum-only.
-   *
-   * The Combo identifier isn't in SKU — iRobot uses model suffixes like "J7 Combo".
-   * The cloud API returns distinct SKUs for Combo units (e.g. `j755040`) but the
-   * difference from a non-Combo `j755020` isn't published. Fall back to checking
-   * whether live state ever reports `tankLvl` or `mopReady` — if yes, treat as combo.
-   */
+  /** Classify the robot from what it has reported so far (see classifyRobotFamily). */
   classifyFamily(): RoombaFamily {
+    return classifyRobotFamily(this.latestState, this.config);
+  }
+
+  /**
+   * j7/j8/j9 and s-series come in vacuum-only and Combo versions that only
+   * the tank/pad fields tell apart. The robot publishes its state in several
+   * packets, so give those fields a chance to arrive before classifying;
+   * otherwise a slow Combo would lose its mop modes until the next restart.
+   */
+  async waitForMopFields(timeoutMs = 4_000): Promise<void> {
+    const family = this.config.robotType;
+    if (family && family !== 'auto') return;
     const sku = (this.latestState.sku ?? this.config.model ?? '').toString();
-    const head = sku.slice(0, 1).toLowerCase();
-
-    if (head === 'm') return 'mop';
-
-    // Combo detection: live state has revealed tank/mop fields → treat as combo.
-    // This covers j7/j9 Combo, s9+ Combo, and future combo units regardless of SKU.
-    if (this.latestState.tankLvl !== undefined || this.latestState.mopReady !== undefined) {
-      return 'combo';
+    if (!/^[jsi][7-9]/i.test(sku)) return;
+    const deadline = Date.now() + timeoutMs;
+    while (this.connected && !reportsMopHardware(this.latestState) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-
-    // j/i series: swappable models ship with a swappable bin + optional mop cartridge.
-    // j1-j6 pre-Combo are classic swappable; j7/j9 non-Combo are rare but possible.
-    if ((head === 'j' || head === 'i') && /^[ji][1-6]/.test(sku)) {
-      return 'swappable';
-    }
-
-    // Older vacuum-only models (600-900) and s-series, plus i1-i4.
-    if (head === 's' || /^\d{3}/.test(sku) || (head === 'i' && /^i[1-4]/.test(sku))) {
-      return 'vacuum';
-    }
-
-    // Newer j7/j9 default to combo-ish to surface options; runtime gating still
-    // applies. Unknown SKUs fall back to vacuum-only to avoid false mop promises.
-    if (head === 'j') return 'combo';
-    return 'unknown';
   }
 
   /**
@@ -872,6 +895,7 @@ export class RoombaConnection extends EventEmitter {
 
     const running = phase === 'run';
     const charging = phase === 'charge' || phase === 'recharge';
+    const docked = charging || phase === 'evac';
     const docking = phase === 'hmUsrDock' || phase === 'hmMidMsn' || phase === 'hmPostMsn';
     // `evac` is the dock emptying the bin — not a cleaning mission.
     const missionInProgress = cycle !== 'none' && cycle !== 'evac';
@@ -884,6 +908,7 @@ export class RoombaConnection extends EventEmitter {
     return {
       running,
       charging,
+      docked,
       docking,
       paused,
       stuck,
@@ -902,10 +927,18 @@ export class RoombaConnection extends EventEmitter {
     };
   }
 
+  /**
+   * Poll fast for the whole mission, pauses included: a paused robot is often
+   * picked up, refilled or restarted from its own button.
+   */
+  private pollingInterval(status: RoombaStatus): number {
+    return status.running || status.docking || status.paused ? this.activeRefreshMs : this.idleRefreshMs;
+  }
+
   private startPolling(): void {
     this.stopPolling();
     const status = this.getStatus();
-    const interval = status.running || status.docking ? this.activeRefreshMs : this.idleRefreshMs;
+    const interval = this.pollingInterval(status);
     this.refreshTimer = setInterval(() => {
       this.refreshState();
     }, interval);
@@ -927,7 +960,7 @@ export class RoombaConnection extends EventEmitter {
 
       // Adjust polling rate based on activity
       const status = this.getStatus();
-      const desiredInterval = status.running || status.docking ? this.activeRefreshMs : this.idleRefreshMs;
+      const desiredInterval = this.pollingInterval(status);
       if (this.refreshTimer) {
         this.stopPolling();
         this.refreshTimer = setInterval(() => this.refreshState(), desiredInterval);
@@ -1025,6 +1058,26 @@ export class RoombaConnection extends EventEmitter {
         await this.robot.setCarpetBoostPerformance();
         await this.robot.setCleaningPassesTwo();
         return;
+    }
+  }
+
+  /**
+   * Braava mopping thoroughness, via `rankOverlap` (how much neighbouring
+   * passes overlap: 67 = the app's Standard, 85 = Deep). Switching back from
+   * Deep restores whatever the user had before.
+   */
+  async applyMopPreset(preset: 'standard' | 'deep'): Promise<void> {
+    if (!this.robot) throw new Error('Not connected');
+    const current = this.latestState.rankOverlap;
+    if (preset === 'deep') {
+      if (current === MOP_OVERLAP_DEEP) return;
+      this.overlapBeforeDeep = current;
+      await this.robot.setPreferences({ rankOverlap: MOP_OVERLAP_DEEP });
+      this.latestState.rankOverlap = MOP_OVERLAP_DEEP;
+    } else if (current === MOP_OVERLAP_DEEP) {
+      const restored = this.overlapBeforeDeep ?? MOP_OVERLAP_STANDARD;
+      await this.robot.setPreferences({ rankOverlap: restored });
+      this.latestState.rankOverlap = restored;
     }
   }
 

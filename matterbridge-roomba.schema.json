@@ -118,6 +118,34 @@
             "description": "Model name shown in Matter controllers (default: robot-reported SKU, e.g. 'j517020')",
             "type": "string"
           },
+          "robotType": {
+            "title": "Robot type",
+            "description": "Which clean modes to offer. Auto detects it from the robot. Set it by hand if mop modes are missing or shouldn't be there. Needs a restart.",
+            "type": "string",
+            "default": "auto",
+            "oneOf": [
+              {
+                "const": "auto",
+                "title": "Auto-detect"
+              },
+              {
+                "const": "vacuum",
+                "title": "Vacuum only"
+              },
+              {
+                "const": "swappable",
+                "title": "Swappable bin / mop tank (j5, j6)"
+              },
+              {
+                "const": "combo",
+                "title": "Combo vacuum and mop"
+              },
+              {
+                "const": "mop",
+                "title": "Mop only (Braava)"
+              }
+            ]
+          },
           "discoverRooms": {
             "description": "Log each mission's region ids as it happens (handy when naming captured rooms by hand). Not needed with cloud room sync.",
             "type": "boolean",

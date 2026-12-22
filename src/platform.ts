@@ -598,6 +598,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     try {
       await withTimeout(connection.connect(), 15_000, 'connect timeout');
       identityInfo = await withTimeout(connection.fetchIdentity(), 8_000, 'identity fetch timeout');
+      await connection.waitForMopFields();
       family = connection.classifyFamily();
       cleanCapabilities = identityInfo.capabilities;
 
@@ -621,8 +622,12 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
           `capabilities: multiPass=${cleanCapabilities.multiPass} carpetBoost=${cleanCapabilities.carpetBoost}`,
       );
     } catch (err) {
+      // Offline: the configured model (filled in from the iRobot account) or
+      // robotType is still enough to tell a Braava from a vacuum.
+      family = connection.classifyFamily();
       this.log.warn(
-        `Could not pre-fetch identity for ${blid} (${err}); using config fallbacks — clean modes will default to vacuum-only.`,
+        `Could not pre-fetch identity for ${blid} (${err}); using config fallbacks — classified as "${family}" from the config. ` +
+          `Restart the plugin once the robot is online to detect all its clean modes.`,
       );
     }
 

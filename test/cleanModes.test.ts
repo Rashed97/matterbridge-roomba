@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RvcCleanMode } from 'matterbridge/matter/clusters';
-import { CLEAN_MODE_MOP, CLEAN_MODE_VACUUM_AND_MOP } from '../src/stateMapping.js';
+import { CLEAN_MODE_DEEP_MOP, CLEAN_MODE_MOP, CLEAN_MODE_VACUUM_AND_MOP } from '../src/stateMapping.js';
 
 vi.mock('matterbridge/devices', () => ({
   RoboticVacuumCleaner: class {},
@@ -48,6 +48,16 @@ describe('buildSupportedCleanModes', () => {
       const ids = buildSupportedCleanModes(family, allCaps).map((m) => m.mode);
       expect(ids).not.toContain(CLEAN_MODE_VACUUM_AND_MOP);
     }
-    expect(buildSupportedCleanModes('mop', allCaps).map((m) => m.mode)).toEqual([CLEAN_MODE_MOP]);
+    expect(buildSupportedCleanModes('mop', allCaps).map((m) => m.mode)).toEqual([CLEAN_MODE_MOP, CLEAN_MODE_DEEP_MOP]);
+  });
+
+  it('always offers at least two modes, which Matter requires', () => {
+    for (const family of ['combo', 'swappable', 'mop', 'vacuum', 'unknown'] as const) {
+      for (const multiPass of [true, false]) {
+        for (const carpetBoost of [true, false]) {
+          expect(buildSupportedCleanModes(family, { multiPass, carpetBoost }).length).toBeGreaterThanOrEqual(2);
+        }
+      }
+    }
   });
 });

@@ -114,6 +114,7 @@ import {
   CLEAN_MODE_DEEP_CLEAN,
   CLEAN_MODE_MAX,
   CLEAN_MODE_QUICK,
+  CLEAN_MODE_DEEP_MOP,
   statusToRunMode,
   statusToOperationalState,
   errorCodeToMatterError,
@@ -133,7 +134,7 @@ const SUPPORTED_RUN_MODES: RvcRunMode.ModeOption[] = [
  * Build the `SupportedModes` list for RvcCleanMode based on the robot's family
  * classification. A Matter-spec-compliant implementation:
  *   - vacuum-only robots: [Vacuum]
- *   - mop-only robots (Braava m-series): [Mop]
+ *   - mop-only robots (Braava m-series): [Mop, Deep Mop]
  *   - swappable (j5/j6 with sold-separately mop reservoir): [Vacuum, Mop]
  *     Runtime gating rejects the mode that doesn't match the installed tool.
  *   - combo (j7/j9 Combo, auto-switching): [Vacuum, Mop, Vacuum & Mop]
@@ -147,6 +148,16 @@ interface CleanModeCapabilities {
   multiPass: boolean;
   carpetBoost: boolean;
 }
+
+const QUICK_MODE: RvcCleanMode.ModeOption = {
+  label: 'Quick',
+  mode: CLEAN_MODE_QUICK,
+  modeTags: [
+    { value: RvcCleanMode.ModeTag.Vacuum },
+    { value: RvcCleanMode.ModeTag.Quick },
+    { value: RvcCleanMode.ModeTag.LowEnergy },
+  ],
+};
 
 export function buildSupportedCleanModes(
   family: RoombaFamily,
@@ -170,15 +181,7 @@ export function buildSupportedCleanModes(
     // 600-series without multi-pass would silently ignore the preference write,
     // so we just don't offer the mode.
     if (caps.multiPass) {
-      modes.push({
-        label: 'Quick',
-        mode: CLEAN_MODE_QUICK,
-        modeTags: [
-          { value: RvcCleanMode.ModeTag.Vacuum },
-          { value: RvcCleanMode.ModeTag.Quick },
-          { value: RvcCleanMode.ModeTag.LowEnergy },
-        ],
-      });
+      modes.push(QUICK_MODE);
     }
     // Max Power (performance boost) — gated on carpet boost support.
     if (caps.carpetBoost) {
@@ -225,14 +228,21 @@ export function buildSupportedCleanModes(
     });
   }
 
-  // Safety net — every family must contribute at least one mode for Matter
-  // conformance. 'unknown' falls through to plain Vacuum.
-  if (modes.length === 0) {
+  if (family === 'mop') {
     modes.push({
-      label: 'Vacuum',
-      mode: CLEAN_MODE_VACUUM,
-      modeTags: [{ value: RvcCleanMode.ModeTag.Vacuum }],
+      label: 'Deep Mop',
+      mode: CLEAN_MODE_DEEP_MOP,
+      modeTags: [{ value: RvcCleanMode.ModeTag.Mop }, { value: RvcCleanMode.ModeTag.DeepClean }],
     });
+  }
+
+  // Matter requires 2-255 clean modes, and matter.js 0.18 (matterbridge 3.11)
+  // refuses to create the device with fewer. A vacuum with no pass or suction
+  // settings (600 series), or one that was offline when we asked, only has
+  // Vacuum so far. Offer Quick as well: robots without the setting ignore it
+  // and do a normal clean.
+  if (modes.length < 2) {
+    modes.push(QUICK_MODE);
   }
   return modes;
 }
@@ -855,7 +865,14 @@ export class RoombaDevice {
           this.log.info('Starting mapping / training run');
           await this.connection.train();
         } else if (newMode === RUN_MODE_IDLE) {
-          await this.connection.stop();
+          // Ending a clean means "go home", not "halt": stop() cancels the
+          // mission and leaves the robot on the floor, where a following dock
+          // is ignored. A stuck robot can't drive, so just end its mission.
+          if (this.connection.getStatus().stuck) {
+            await this.connection.stop();
+          } else {
+            await this.sendHome();
+          }
         }
       } catch (err) {
         this.log.warn(`Failed to change run mode: ${err}`);
@@ -945,41 +962,54 @@ export class RoombaDevice {
 
     this.device.addCommandHandler('goHome', async () => {
       this.log.info('Go home requested');
-      this.invalidatePushedModeState();
       try {
-        // The firmware only honours `dock` against a PAUSED mission. Sending
-        // `stop()` first (what we did up to v1.7.2 to pre-empt the resume-at-
-        // dock loop) cancels the mission, so the following `dock()` has nothing
-        // to return from and is ignored — the robot just halts where it is.
-        // Observed on a j5+ (24.29.x): pause → stop → dock ⇒ `cycle=none
-        // phase=stop`, never `hmUsrDock`. So: pause if needed, then dock, and
-        // deal with the resume loop by stopping once the robot is actually on
-        // the dock (see `stopOnceDocked` in updateMatterState).
-        const status = this.connection.getStatus();
-        if (status.charging && status.missionInProgress) {
-          // Already on the dock with a paused/just-started mission: nothing to
-          // drive home. End the mission so it can't auto-resume.
-          this.log.debug('goHome: already docked with a mission in progress; stopping the mission');
-          await this.connection.stop();
-          return;
-        }
-        if (status.running) {
-          this.log.debug('goHome: mission running, pausing before dock');
-          await this.connection.pause();
-          // Wait for the robot to confirm the pause (phase=stop) before docking;
-          // a dock sent while still `run` is dropped by the firmware. Bounded.
-          const deadline = Date.now() + 4_000;
-          while (Date.now() < deadline && this.connection.getStatus().running) {
-            await new Promise((resolve) => setTimeout(resolve, 250));
-          }
-        }
-        this.stopOnceDocked = status.missionInProgress;
-        await this.connection.dock();
+        await this.sendHome();
       } catch (err) {
-        this.stopOnceDocked = false;
         this.log.warn(`Failed to dock: ${err}`);
       }
     });
+  }
+
+  /** Drive back to the dock and end the mission there. Used by goHome and RunMode Idle. */
+  private async sendHome(): Promise<void> {
+    this.invalidatePushedModeState();
+    try {
+      // The firmware only honours `dock` against a PAUSED mission. Sending
+      // `stop()` first (what we did up to v1.7.2 to pre-empt the resume-at-
+      // dock loop) cancels the mission, so the following `dock()` has nothing
+      // to return from and is ignored — the robot just halts where it is.
+      // Observed on a j5+ (24.29.x): pause → stop → dock ⇒ `cycle=none
+      // phase=stop`, never `hmUsrDock`. So: pause if needed, then dock, and
+      // deal with the resume loop by stopping once the robot is actually on
+      // the dock (see `stopOnceDocked` in updateMatterState).
+      const status = this.connection.getStatus();
+      if (status.charging && status.missionInProgress) {
+        // Already on the dock with a paused/just-started mission: nothing to
+        // drive home. End the mission so it can't auto-resume.
+        this.log.debug('goHome: already docked with a mission in progress; stopping the mission');
+        await this.connection.stop();
+        return;
+      }
+      if (status.docked && !status.missionInProgress) {
+        this.log.debug('goHome: already on the dock');
+        return;
+      }
+      if (status.running) {
+        this.log.debug('goHome: mission running, pausing before dock');
+        await this.connection.pause();
+        // Wait for the robot to confirm the pause (phase=stop) before docking;
+        // a dock sent while still `run` is dropped by the firmware. Bounded.
+        const deadline = Date.now() + 4_000;
+        while (Date.now() < deadline && this.connection.getStatus().running) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      this.stopOnceDocked = status.missionInProgress;
+      await this.connection.dock();
+    } catch (err) {
+      this.stopOnceDocked = false;
+      throw err;
+    }
   }
 
   /**
@@ -1003,7 +1033,7 @@ export class RoombaDevice {
       newMode === CLEAN_MODE_DEEP_CLEAN ||
       newMode === CLEAN_MODE_MAX ||
       newMode === CLEAN_MODE_QUICK;
-    const isMopMode = newMode === CLEAN_MODE_MOP;
+    const isMopMode = newMode === CLEAN_MODE_MOP || newMode === CLEAN_MODE_DEEP_MOP;
     const isComboMode = newMode === CLEAN_MODE_VACUUM_AND_MOP;
 
     if (this.family === 'swappable') {
@@ -1036,7 +1066,7 @@ export class RoombaDevice {
    * null when we're good to go. Vacuum-only modes always return null.
    */
   private preRunMopGuard(mode: number): { errorStateId: number; statusText: string } | null {
-    const isMopMode = mode === CLEAN_MODE_MOP;
+    const isMopMode = mode === CLEAN_MODE_MOP || mode === CLEAN_MODE_DEEP_MOP;
     const isComboMode = mode === CLEAN_MODE_VACUUM_AND_MOP;
     if (!isMopMode && !isComboMode) return null;
     const status = this.connection.getStatus();
@@ -1121,6 +1151,13 @@ export class RoombaDevice {
       // Apply the Roomba-side cleaning preset (carpet boost + passes) that
       // matches the selected Matter mode. The robot remembers these
       // persistently, so the subsequent `clean()`/`cleanRoom()` picks them up.
+      if (this.family === 'mop') {
+        try {
+          await this.connection.applyMopPreset(this.pendingCleanMode === CLEAN_MODE_DEEP_MOP ? 'deep' : 'standard');
+        } catch (err) {
+          this.log.warn(`applyMopPreset failed: ${err} (continuing with the robot's current setting)`);
+        }
+      }
       const preset = matterModeToPreset(this.pendingCleanMode);
       if (preset) {
         try {

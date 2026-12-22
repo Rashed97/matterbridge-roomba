@@ -27,6 +27,7 @@ function fromRobot(
   return {
     running,
     charging: phase === 'charge' || phase === 'recharge',
+    docked: phase === 'charge' || phase === 'recharge' || phase === 'evac',
     docking: phase === 'hmUsrDock' || phase === 'hmMidMsn' || phase === 'hmPostMsn',
     paused: !running && missionInProgress && phase === 'stop',
     stuck: phase === 'stuck',
@@ -117,6 +118,11 @@ describe('statusToRunMode', () => {
 
   it('is Mapping for a training run', () => {
     expect(statusToRunMode(fromRobot('train', 'run'))).toBe(RUN_MODE_MAPPING);
+  });
+
+  it('shows Docked, not Stopped, while the dock empties the bin', () => {
+    expect(statusToOperationalState(fromRobot('evac', 'evac'))).toBe(OS.Docked);
+    expect(statusToOperationalState(fromRobot('none', 'evac'))).toBe(OS.Docked);
   });
 
   it('bin evac at the dock is not a mission', () => {

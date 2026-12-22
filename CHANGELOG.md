@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] — 2026-12-22
+
+Fixes for the issues and pull requests reported on GitHub. Thanks to
+@Calyra, @m-ruhl and @EzraBrooks.
+
+### Fixed
+
+- **Braava mops failed to load on Matterbridge 3.11+**
+  ([#3](https://github.com/Rashed97/matterbridge-roomba/issues/3)). Matter
+  requires at least two clean modes and matter.js 0.18 enforces it; mop-only
+  robots offered one. They now have a second, `Deep Mop`, which overlaps
+  passes more (`rankOverlap` 85). The same failure hit vacuums without pass
+  or suction settings and any robot offline at startup; those now offer
+  `Quick` as well.
+- **Mop modes on j7/j8/j9 robots without a mop**
+  ([#1](https://github.com/Rashed97/matterbridge-roomba/issues/1)). Every one
+  was treated as a Combo. They now count as Combo only if they report a water
+  tank or mop pad. i1–i4 no longer offer mopping either.
+- **Combo "Vacuum & Mop" couldn't be selected in Apple Home**
+  ([#7](https://github.com/Rashed97/matterbridge-roomba/pull/7) by
+  @EzraBrooks). The mode is no longer tagged as vacuum-then-mop.
+- **Ending a clean left the robot on the floor** (from
+  [#6](https://github.com/Rashed97/matterbridge-roomba/pull/6) by
+  @EzraBrooks). Switching the run mode to Idle now sends the robot home, like
+  "Send to Dock", instead of halting it. This applies to all robots. A stuck
+  robot just has its clean ended.
+- **Shown as Stopped while the dock empties the bin**, and slow updates while
+  paused (from [#5](https://github.com/Rashed97/matterbridge-roomba/pull/5) by
+  @EzraBrooks).
+
+### Added
+
+- `robotType` device option to override which clean modes are offered.
+
 ## [1.8.0] — 2026-12-19
 
 Room setup overhaul: rooms come from the iRobot app with their real names,
@@ -502,6 +536,7 @@ workaround.
 Initial implementation. Exposes a single Roomba as a Matter RVC device with
 basic clean / pause / resume / dock commands and operational-state mapping.
 
+[1.8.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.1
 [1.8.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.0
 [1.7.3]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.3
 [1.7.2]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.2

@@ -125,12 +125,14 @@ The plugin exposes clean modes based on your robot's family:
 
 | Family | Example SKUs | Modes exposed |
 |---|---|---|
-| Vacuum-only | 900-series, i1–i4, s9 (non-combo) | `Vacuum`, `Deep Clean` |
-| Swappable | j5, j6, some i7s | `Vacuum`, `Deep Clean`, `Mop` |
+| Vacuum-only | 900-series, i1–i4, s9, and j7/j8/j9 without a mop | `Vacuum`, `Deep Clean` |
+| Swappable | j5, j6, i5, i6 | `Vacuum`, `Deep Clean`, `Mop` |
 | Combo | j7 Combo, j9 Combo, s9+ Combo | `Vacuum`, `Deep Clean`, `Mop`, `Vacuum & Mop` |
-| Mop-only | Braava m6, m8 | `Mop` |
+| Mop-only | Braava m6, m8 | `Mop`, `Deep Mop` |
 
-Family is detected at startup from the robot's SKU (`sku` in MQTT state). Check the startup log:
+Vacuum modes also include `Quick` and `Max Power` where the robot supports them. Vacuum-only robots without pass or suction settings show `Vacuum` and `Quick`, which clean the same way, because Matter requires at least two modes.
+
+Family is detected at startup from the robot's SKU. The j7, j8, j9 and s9 were sold with and without a mop, so those count as Combo only if the robot reports a water tank or mop pad. If detection gets it wrong, set **Robot type** on the device and restart. Check the startup log:
 
 ```
 [Rumi] Classified as family "swappable" (sku=j517020)
@@ -153,7 +155,7 @@ When `Mop` or `Vacuum & Mop` is selected but the robot reports `detectedPad: inv
 
 ### 4c. Mop-only models (Braava)
 
-Only `Mop` mode is exposed. `Vacuum` and `Deep Clean` aren't options.
+`Mop` and `Deep Mop` are offered. `Deep Mop` overlaps the passes more, like Deep in the iRobot app; picking `Mop` again restores your previous setting.
 
 ---
 

@@ -67,6 +67,8 @@ declare module 'dorita980' {
      * Values: "reusableDry", "reusableWet", "dispDry", "dispWet", "invalid", ...
      */
     detectedPad?: string;
+    /** Braava: overlap between passes, in percent (67 standard, 85 deep, 25 extended). */
+    rankOverlap?: number;
     padWetness?: {
       disp?: number;
       reusable?: number;
@@ -156,6 +158,9 @@ declare module 'dorita980' {
     train(): Promise<void>;
     /** Trigger the AutoEmpty dock to evacuate the bin (CleanBase models only). */
     evac(): Promise<void>;
+
+    /** Write raw robot preferences (an MQTT `delta`). */
+    setPreferences(prefs: Record<string, unknown>): Promise<void>;
 
     /** Carpet boost: auto-detect and ramp suction on carpet. */
     setCarpetBoostAuto(): Promise<void>;

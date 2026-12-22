@@ -8,7 +8,7 @@ Uses [`@karlvr/dorita980`](https://github.com/karlvr/dorita980) for **local MQTT
 
 - **Runs locally.** No cloud polling at runtime. Robot state arrives over MQTT in real time.
 - **Per-room cleans that actually clean that room.** Apple Home / Google Home room selection is translated to Roomba's native `cleanRoom` command with pmap + region IDs resolved for you.
-- **Model-aware clean modes.** Vacuum-only robots show just Vacuum + Deep Clean; j5+/j6 swappable robots show Vacuum + Mop (with runtime gating based on what reservoir is installed); j7+/j9+ Combo robots show Vacuum + Mop + Vacuum-then-Mop.
+- **Model-aware clean modes.** Vacuum-only robots show just Vacuum + Deep Clean; j5+/j6 swappable robots show Vacuum + Mop (with runtime gating based on what reservoir is installed); j7/j9 Combo robots show Vacuum + Mop + Vacuum & Mop; Braava mops show Mop + Deep Mop. Vacuum-only j7/j8/j9 models are told apart from Combos automatically.
 - **Standalone Matter device per robot.** Own QR code, own Matter server node — skips Apple Home's single-device-bridge quirks.
 - **Full Matter 1.4 RVC error coverage.** Stuck, brush/wheel jammed, bin missing/full, water tank missing/empty/lid-open, mop-pad missing, failed-to-dock, low battery — all mapped from Roomba error codes and surfaced via `OperationalError` events so your phone can push-notify you.
 - **Multi-floor homes.** j7+/j9+/s9+ with multiple persistent maps show rooms grouped by floor.
@@ -89,14 +89,14 @@ To retrieve `blid` / `password` without sharing iRobot credentials, run `npx @ka
 |---|---|---|
 | `RvcRunMode.Cleaning` | "Clean" button | `clean()` (or `cleanRoom()` if rooms selected) |
 | `RvcRunMode.Mapping` | "Mapping" run mode | `train()` — training mission, robot explores without cleaning |
-| `RvcRunMode.Idle` | "Stop" | `stop()` |
+| `RvcRunMode.Idle` | "Stop" | returns to the dock and ends the clean (`stop()` if the robot is stuck) |
 | `RvcCleanMode.Vacuum` | mode picker | default robot behavior |
 | `RvcCleanMode.DeepClean` | mode picker | two-pass + carpet boost |
 | `RvcCleanMode.Mop` | mode picker (mop-capable only) | gated on installed tool |
 | `RvcCleanMode` Vacuum & Mop | mode picker (Combo models) | Roomba Combo native behavior |
 | `RvcOperationalState.Pause` | pause button | `pause()` |
 | `RvcOperationalState.Resume` | play button | `resume()` |
-| `RvcOperationalState.GoHome` | "Send to Dock" | `stop()` then `dock()` (prevents dock-loop) |
+| `RvcOperationalState.GoHome` | "Send to Dock" | `pause()`, `dock()`, then ends the mission once docked |
 | `Identify.Identify` | "Identify" | `find()` — beep locator |
 | `ServiceArea.SelectAreas` | room selector | resolves pmap + region IDs, calls `cleanRoom()` |
 | `ServiceArea.Progress` (PROG feature) | per-room Pending / Operating / Completed status during a multi-room mission | sqft-based advance + iRobot-app Skip marks |
@@ -135,6 +135,7 @@ Either way, renaming a room, picking its **Room type** (the icon), or unticking 
 | `devices[].serverMode` | `true` | Standalone Matter server vs bridged endpoint |
 | `devices[].vendor` | `"iRobot"` | BasicInformation vendor name |
 | `devices[].model` | robot-reported SKU | BasicInformation model name |
+| `devices[].robotType` | `"auto"` | Override which clean modes are offered: `auto`, `vacuum`, `swappable`, `combo`, `mop` |
 | `devices[].refreshInterval` | `10` | Active polling interval in seconds |
 | `devices[].idleRefreshInterval` | `120` | Idle polling interval in seconds |
 | `devices[].roomCleanSqft` | `75` | Sqft threshold per room for `currentArea` auto-advance during multi-room cleans |

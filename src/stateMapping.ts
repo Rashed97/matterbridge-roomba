@@ -22,6 +22,7 @@ export const CLEAN_MODE_VACUUM_AND_MOP = 3;
 export const CLEAN_MODE_DEEP_CLEAN = 4; // Performance boost + Two passes
 export const CLEAN_MODE_MAX = 5; // Performance boost + Auto passes
 export const CLEAN_MODE_QUICK = 6; // Eco boost + One pass
+export const CLEAN_MODE_DEEP_MOP = 7; // Braava: more overlap between passes
 
 /**
  * Map Roomba status to a Matter RvcRunMode mode ID. Roomba reports a training
@@ -79,6 +80,10 @@ export function statusToOperationalState(status: RoombaStatus): number {
   }
   if (status.binFull) {
     return RvcOperationalState.OperationalState.Error;
+  }
+  if (status.docked) {
+    // `phase=evac`: on the dock, bin being emptied.
+    return RvcOperationalState.OperationalState.Docked;
   }
   // Not running, not paused, not heading home, not on the dock: the robot is
   // idle ON THE FLOOR (`phase=stop` with no mission) — e.g. a cancelled
