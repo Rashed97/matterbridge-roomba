@@ -18,10 +18,41 @@ const dir = mkdtempSync(join(tmpdir(), 'roomba-matter-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const noop = (): void => {};
+interface Node {
+  stateOf(cluster: string): unknown;
+  eventsOf(cluster: string): Record<string, { on(fn: (e: unknown) => void): void }>;
+  commandsOf(cluster: string): Record<string, (request: object) => Promise<unknown>>;
+}
 const log = new Proxy({}, { get: () => noop });
 
 class FakeConnection extends EventEmitter {
   getDeviceName = (): string => 'Test';
+  status = { running: false, paused: false, installedTool: {} };
+  getStatus = (): unknown => this.status;
+  clean = async (): Promise<void> => {
+    throw new Error('Not connected');
+  };
+}
+
+async function onNode(id: string, family: RoombaFamily, caps: boolean, check: (roomba: any, connection: FakeConnection) => Promise<void>): Promise<void> {
+  const { Environment, ServerNode } = await import('matterbridge/matter');
+  const { RoombaDevice } = await import('../src/roombaDevice.js');
+  const environment = new Environment(id, Environment.default);
+  environment.vars.set('storage.path', join(dir, id));
+  const node = await ServerNode.create({ id, environment });
+  try {
+    const connection = new FakeConnection();
+    const roomba = new RoombaDevice(
+      connection as never, log as never, `SN-${id}`, [], true,
+      undefined, undefined, undefined, undefined, family, undefined,
+      { multiPass: caps, carpetBoost: caps },
+    );
+    await node.add(roomba.device);
+    roomba.markActive();
+    await check(roomba as never, connection);
+  } finally {
+    await node.close();
+  }
 }
 
 describe.skipIf(!supported)('registers on a real Matter node', () => {
@@ -33,23 +64,42 @@ describe.skipIf(!supported)('registers on a real Matter node', () => {
     ['swappable', true],
     ['combo', true],
   ])('%s (pass/boost settings: %s)', async (family, caps) => {
-    const { Environment, ServerNode } = await import('matterbridge/matter');
-    const { RoombaDevice } = await import('../src/roombaDevice.js');
-    const id = `${family}-${caps}`;
-    const environment = new Environment(id, Environment.default);
-    environment.vars.set('storage.path', join(dir, id));
-    const node = await ServerNode.create({ id, environment });
-    try {
-      const roomba = new RoombaDevice(
-        new FakeConnection() as never, log as never, `SN-${id}`, [], true,
-        undefined, undefined, undefined, undefined, family, undefined,
-        { multiPass: caps, carpetBoost: caps },
-      );
-      await node.add(roomba.device);
-      const state = roomba.device.stateOf('rvcCleanMode' as never) as { supportedModes: unknown[] };
-      expect(state.supportedModes.length).toBeGreaterThanOrEqual(2);
-    } finally {
-      await node.close();
-    }
+    await onNode(`${family}-${caps}`, family, caps, async (roomba: { device: Node }) => {
+      expect((roomba.device.stateOf('rvcCleanMode') as { supportedModes: unknown[] }).supportedModes.length).toBeGreaterThanOrEqual(2);
+    });
+  }, 20_000);
+
+  it('accepts a dock error, emits its event, and clears it when a clean starts', async () => {
+    await onNode('dock-error', 'vacuum', true, async (roomba: { device: Node; updateMatterState(s: unknown): void }) => {
+      const events: unknown[] = [];
+      roomba.device.eventsOf('rvcOperationalState').operationalError.on((e) => void events.push(e));
+      const at = (over: object) => ({
+        running: false, charging: true, docked: true, docking: false, paused: false, stuck: false, missionInProgress: false,
+        selfEmptying: true, dockState: 353, batteryLevel: 100, binFull: false, tankLevel: 0, phase: 'charge', cycle: 'none', errorCode: 0, ...over,
+      });
+      const state = () => roomba.device.stateOf('rvcOperationalState') as { operationalState: number; operationalError: object };
+      const settle = () => new Promise((r) => setTimeout(r, 50));
+
+      roomba.updateMatterState(at({}));
+      await settle();
+      expect(state()).toMatchObject({ operationalState: 3, operationalError: { errorStateId: 0x81, errorStateLabel: 'Dock bag full' } });
+      expect(events).toHaveLength(1);
+
+      roomba.updateMatterState(at({ running: true, charging: false, docked: false, missionInProgress: true, phase: 'run', cycle: 'clean' }));
+      await settle();
+      expect(state()).toMatchObject({ operationalState: 1, operationalError: { errorStateId: 0 } });
+
+      roomba.updateMatterState(at({ charging: false, missionInProgress: true, phase: 'evac', cycle: 'clean' }));
+      await settle();
+      expect(state().operationalState).toBe(67);
+    });
+  }, 20_000);
+
+  it("says a clean failed when the robot can't be reached, and stays Idle", async () => {
+    await onNode('offline', 'vacuum', true, async (roomba: { device: Node }) => {
+      const response = await roomba.device.commandsOf('rvcRunMode').changeToMode({ newMode: 2 });
+      expect(response).toMatchObject({ status: 2, statusText: 'Not connected' });
+      expect(roomba.device.stateOf('rvcRunMode')).toMatchObject({ currentMode: 1 });
+    });
   }, 20_000);
 });

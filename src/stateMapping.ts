@@ -3,6 +3,7 @@
  * RvcOperationalState, and PowerSource.
  */
 
+import { dockErrorFor, DockError, isOnDockState } from './dockState.js';
 import { RvcOperationalState } from 'matterbridge/matter/clusters';
 import type { RoombaStatus } from './roombaConnection.js';
 
@@ -54,55 +55,61 @@ export function hideEndedMission(status: RoombaStatus, endRequested: boolean): R
 }
 
 /**
- * Map Roomba status to a Matter RvcOperationalState. We prioritise reporting
- * actively cleaning / returning home over a full bin, because the robot is still
- * in motion and controllers show "Cleaning" as the primary UI affordance — the
- * bin-full condition gets delivered separately via the OperationalError event.
- * Once the robot stops (docked, paused, or Stopped for another reason), bin-full
- * transitions the state to Error.
+ * Map Roomba status to a Matter RvcOperationalState. Error exactly when
+ * `statusToError` has something to report; otherwise what the robot is doing.
  */
-export function statusToOperationalState(status: RoombaStatus): number {
-  if (status.errorCode !== 0 || status.stuck) {
-    return RvcOperationalState.OperationalState.Error;
-  }
+export function statusToOperationalState(status: RoombaStatus, error = statusToError(status)): number {
+  const State = RvcOperationalState.OperationalState;
+  if (error.errorStateId !== RvcOperationalState.ErrorState.NoError) return State.Error;
   if (status.running) {
-    return RvcOperationalState.OperationalState.Running;
+    if (status.missionInProgress) return State.Running;
+    // `run` without a mission isn't cleaning: a dock rinsing its basin, or a
+    // robot that was just picked up or woken.
+    return isOnDockState(status.dockState) ? State.Docked : State.Stopped;
   }
-  if (status.paused) {
-    return RvcOperationalState.OperationalState.Paused;
-  }
-  if (status.docking) {
-    return RvcOperationalState.OperationalState.SeekingCharger;
+  if (status.paused) return State.Paused;
+  if (status.docking) return State.SeekingCharger;
+  switch (status.phase) {
+    case 'evac':
+      return State.EmptyingDustBin;
+    case 'padWash':
+      return State.CleaningMop;
+    case 'refill':
+      return State.FillingWaterTank;
   }
   if (status.charging) {
-    // On the dock. While a mission is still in progress (mid-mission recharge,
-    // or a mission that has just been started from the dock) the robot is
-    // Charging, not Docked, and bin-full waits until the mission is over.
-    if (status.missionInProgress) {
-      return RvcOperationalState.OperationalState.Charging;
-    }
-    // Settled on the dock: surface bin-full as an error so controllers
-    // highlight that the user needs to empty it.
-    if (status.binFull) {
-      return RvcOperationalState.OperationalState.Error;
-    }
-    return status.batteryLevel >= 100
-      ? RvcOperationalState.OperationalState.Docked
-      : RvcOperationalState.OperationalState.Charging;
+    // Mid-mission recharges are Charging even at 100%: the robot isn't done.
+    return status.missionInProgress || status.batteryLevel < 100 ? State.Charging : State.Docked;
   }
-  if (status.docked) {
-    // `phase=evac`: on the dock, bin being emptied, so a full bin is expected.
-    return RvcOperationalState.OperationalState.Docked;
+  if (status.docked) return State.Docked;
+  // Idle ON THE FLOOR (`phase=stop` with no mission), e.g. a cancelled mission
+  // left it where it was. Not Docked: that would say it's home when it isn't.
+  return State.Stopped;
+}
+
+/**
+ * The Matter error to report for a robot status, most urgent first. Matter
+ * requires OperationalState to be Error whenever an error is raised (matter.js
+ * forces it), so anything that doesn't stop the robot waits until it is idle.
+ */
+export function statusToError(
+  status: RoombaStatus,
+  opts: { hasTank?: boolean } = {},
+): RvcOperationalState.ErrorStateStruct {
+  if (status.errorCode !== 0) return errorCodeToMatterError(status.errorCode);
+  if (status.stuck) return errorCodeToMatterError(1);
+  if (status.running || status.docking) return errorCodeToMatterError(0);
+  // On the dock mid-clean, or anywhere mid-clean with a self-emptying dock, a
+  // full bin may be about to be emptied, and the flag flickers on for a few
+  // seconds as it is. Wait until the clean is over.
+  const mayStillEmpty = status.phase === 'evac' || (status.missionInProgress && (status.docked || status.selfEmptying));
+  const binFull = status.binFull && !mayStillEmpty;
+  const tankEmpty = opts.hasTank === true && status.tankLevel === 0 && status.phase !== 'refill';
+  if (!status.missionInProgress) {
+    const dockError = dockErrorFor(status.dockState);
+    if (dockError) return dockError;
   }
-  if (status.binFull) {
-    return RvcOperationalState.OperationalState.Error;
-  }
-  // Not running, not paused, not heading home, not on the dock: the robot is
-  // idle ON THE FLOOR (`phase=stop` with no mission) — e.g. a cancelled
-  // mission left it where it was, or the user hit the physical button. This
-  // used to fall through to Docked, which told controllers the robot was home
-  // while it sat in the middle of the room.
-  return RvcOperationalState.OperationalState.Stopped;
+  return errorCodeToMatterError(0, { binFull, tankEmpty });
 }
 
 /**
@@ -135,9 +142,9 @@ export function errorCodeToMatterError(
   // `undefined` deletes the optional field, so always clear both — they're
   // only permitted for manufacturer-specific ids (>= 128) anyway.
   return {
-    ...mapErrorCode(errorCode, opts),
     errorStateLabel: undefined,
     errorStateDetails: undefined,
+    ...mapErrorCode(errorCode, opts),
   };
 }
 
@@ -185,6 +192,7 @@ function mapErrorCode(
     case 9: // Bumper stuck
     case 13: // Uneven surface
     case 31: // Stuck / cliff
+    case 43: // "Stuck and needs assistance. Please move to a new area" (near the dock)
     case 52: // Stuck pico
       return { errorStateId: RvcOperationalState.ErrorState.Stuck };
 
@@ -206,6 +214,13 @@ function mapErrorCode(
     case 71: // Mop cleaning pad missing
       return { errorStateId: RvcOperationalState.ErrorState.MopCleaningPadMissing };
 
+    case 36: // Bin still full after emptying into the dock
+      return {
+        errorStateId: DockError.BinNotEmptied,
+        errorStateLabel: "Bin didn't empty into dock",
+        errorStateDetails: 'Clear the bin and the suction ports (code 36)',
+      };
+
     // Battery / docking
     case 14: // Battery too low
     case 46: // Low battery near dock
@@ -213,7 +228,6 @@ function mapErrorCode(
     case 19: // Undocking failed
     case 20: // Robot can't get back to the dock
     case 21: // Dock not found
-    case 43: // Close to dock but can't seat
     case 1010: // j-series: can no longer detect or reach the dock during a mission
       return { errorStateId: RvcOperationalState.ErrorState.FailedToFindChargingDock };
 

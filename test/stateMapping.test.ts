@@ -120,9 +120,9 @@ describe('statusToRunMode', () => {
     expect(statusToRunMode(fromRobot('train', 'run'))).toBe(RUN_MODE_MAPPING);
   });
 
-  it('shows Docked, not Stopped, while the dock empties the bin', () => {
-    expect(statusToOperationalState(fromRobot('evac', 'evac'))).toBe(OS.Docked);
-    expect(statusToOperationalState(fromRobot('none', 'evac'))).toBe(OS.Docked);
+  it('shows EmptyingDustBin while the dock empties the bin', () => {
+    expect(statusToOperationalState(fromRobot('evac', 'evac'))).toBe(OS.EmptyingDustBin);
+    expect(statusToOperationalState(fromRobot('none', 'evac'))).toBe(OS.EmptyingDustBin);
   });
 
   it('bin evac at the dock is not a mission', () => {

@@ -34,7 +34,11 @@ declare module 'dorita980' {
       nMssnOk?: number;
     };
     dock?: {
-      known: boolean;
+      known?: boolean;
+      /** Dock status/fault code; see dockState.ts. */
+      state?: number;
+      /** What the dock can do. `evac`: empties the robot's bin. */
+      cap?: { evac?: number };
     };
     name?: string;
     sku?: string;

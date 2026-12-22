@@ -419,14 +419,18 @@ export interface RoombaInstalledTool {
 export interface RoombaStatus {
   running: boolean;
   charging: boolean;
-  /** On the dock: charging, or the dock is emptying the bin (`phase=evac`). */
+  /** On the dock: charging, or being emptied, washed or refilled by it. */
   docked: boolean;
+  /** The dock's own status/fault code (`dock.state`), if it reports one. */
+  dockState?: number;
+  /** The dock empties the robot's bin. */
+  selfEmptying: boolean;
   docking: boolean;
   paused: boolean;
   stuck: boolean;
   /**
    * A mission is in progress: `cleanMissionStatus.cycle` is anything other
-   * than `none` (or `evac`). This is the ONLY reliable "mission active"
+   * than `none` or a dock job (see DOCK_CYCLES). This is the ONLY reliable "mission active"
    * signal Roomba exposes — it stays set through pauses (`phase=stop`),
    * mid-mission trips home to recharge or after a Skip (`hmMidMsn`), and the
    * final return (`hmPostMsn`), and flips to `none` only once the mission is
@@ -450,6 +454,11 @@ export interface RoombaStatus {
   /** Live-state tool detection used to gate Vacuum vs Mop clean modes. */
   installedTool: RoombaInstalledTool;
 }
+
+/** `phase` values where the robot sits on the dock while the dock works on it. */
+const DOCK_PHASES = new Set(['evac', 'padWash', 'padDry', 'refill']);
+/** `cycle` values that aren't cleaning missions: nothing, a dock job, or just driving home. */
+const DOCK_CYCLES = new Set(['none', 'evac', 'dock', 'padWash', 'padDry', 'refill']);
 
 /** Braava `rankOverlap` values; same ones Home Assistant's roomba integration uses. */
 const MOP_OVERLAP_STANDARD = 67;
@@ -780,6 +789,7 @@ export class RoombaConnection extends EventEmitter {
       ['cap', (state as { cap?: unknown }).cap],
       ['tankLvl', (state as { tankLvl?: number }).tankLvl],
       ['bin', (state as { bin?: unknown }).bin],
+      ['dock', state.dock],
       ['mopReady', (state as { mopReady?: unknown }).mopReady],
       ['detectedPad', (state as { detectedPad?: unknown }).detectedPad],
       ['padWetness', (state as { padWetness?: unknown }).padWetness],
@@ -895,10 +905,9 @@ export class RoombaConnection extends EventEmitter {
 
     const running = phase === 'run';
     const charging = phase === 'charge' || phase === 'recharge';
-    const docked = charging || phase === 'evac';
+    const docked = charging || DOCK_PHASES.has(phase);
     const docking = phase === 'hmUsrDock' || phase === 'hmMidMsn' || phase === 'hmPostMsn';
-    // `evac` is the dock emptying the bin — not a cleaning mission.
-    const missionInProgress = cycle !== 'none' && cycle !== 'evac';
+    const missionInProgress = !DOCK_CYCLES.has(cycle);
     // Paused = mission in progress but the robot is stopped (phase 'stop').
     // Without a mission, phase 'stop' means "idle on the floor" — see
     // statusToOperationalState.
@@ -909,6 +918,8 @@ export class RoombaConnection extends EventEmitter {
       running,
       charging,
       docked,
+      dockState: s.dock?.known === false ? undefined : s.dock?.state,
+      selfEmptying: s.dock?.cap?.evac === 1,
       docking,
       paused,
       stuck,

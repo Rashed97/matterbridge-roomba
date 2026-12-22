@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import { RvcOperationalState } from 'matterbridge/matter/clusters';
+import { RoombaConnection } from '../src/roombaConnection.js';
+import { DockError, dockErrorFor } from '../src/dockState.js';
+import { statusToError, statusToOperationalState, statusToRunMode, RUN_MODE_CLEANING, RUN_MODE_IDLE } from '../src/stateMapping.js';
+
+const OS = RvcOperationalState.OperationalState;
+const ES = RvcOperationalState.ErrorState;
+
+/** Run raw robot state through the real getStatus(). */
+function status(cycle: string, phase: string, extra: Record<string, unknown> = {}, error = 0) {
+  const log = { debug() {}, info() {}, warn() {}, error() {} };
+  const connection = new RoombaConnection({ blid: 'B', password: 'p', ipAddress: '127.0.0.1' } as never, log as never);
+  Object.assign(connection as object, { latestState: { batPct: 90, cleanMissionStatus: { cycle, phase, error }, ...extra } });
+  return connection.getStatus();
+}
+const dock = (state: number) => ({ dock: { known: true, state, cap: { evac: 1 } } });
+
+describe('dock activity', () => {
+  it.each([
+    ['clean', 'evac', OS.EmptyingDustBin],
+    ['evac', 'evac', OS.EmptyingDustBin],
+    ['none', 'padWash', OS.CleaningMop],
+    ['none', 'refill', OS.FillingWaterTank],
+    ['none', 'padDry', OS.Docked],
+  ])('cycle=%s phase=%s', (cycle, phase, expected) => {
+    expect(statusToOperationalState(status(cycle, phase))).toBe(expected);
+  });
+
+  it('emptying mid-clean keeps the clean open; emptying on request is not a clean', () => {
+    expect(statusToRunMode(status('clean', 'evac'))).toBe(RUN_MODE_CLEANING);
+    expect(statusToRunMode(status('evac', 'charge'))).toBe(RUN_MODE_IDLE);
+  });
+
+  it('`run` without a mission is not cleaning', () => {
+    expect(statusToOperationalState(status('none', 'run', dock(301)))).toBe(OS.Docked);
+    expect(statusToOperationalState(status('none', 'run'))).toBe(OS.Stopped); // j5 dying on the floor, 2026-12-18
+  });
+});
+
+describe('dock faults', () => {
+  it.each([
+    [350, DockError.BagMissing, 'Dock bag missing'],
+    [351, DockError.Clogged, 'Dock clogged'],
+    [352, DockError.NotSealing, 'Dock not sealing'],
+    [353, DockError.BagFull, 'Dock bag full'],
+    [360, DockError.CannotCommunicate, 'Dock not responding'],
+    [365, DockError.Other, 'Dock needs attention'],
+  ])('dock.state %i', (code, errorStateId, errorStateLabel) => {
+    const s = status('none', 'charge', dock(code));
+    expect(statusToError(s)).toMatchObject({ errorStateId, errorStateLabel });
+    expect(statusToOperationalState(s)).toBe(OS.Error);
+  });
+
+  it('stays in the manufacturer range with labels Matter accepts', () => {
+    for (let code = 350; code < 400; code++) {
+      const error = dockErrorFor(code);
+      if (!error) continue;
+      expect(error.errorStateId).toBeGreaterThanOrEqual(0x80);
+      expect(error.errorStateId).toBeLessThanOrEqual(0xbf);
+      expect(error.errorStateLabel!.length).toBeLessThanOrEqual(64);
+      expect(error.errorStateDetails!.length).toBeLessThanOrEqual(64);
+    }
+  });
+
+  it.each([0, 300, 301, 302, 303, 304, 355, undefined])('%s is not a fault', (code) => {
+    expect(dockErrorFor(code)).toBeUndefined();
+  });
+
+  it('waits until the clean is over', () => {
+    expect(statusToError(status('clean', 'run', dock(353))).errorStateId).toBe(ES.NoError);
+    expect(statusToOperationalState(status('clean', 'run', dock(353)))).toBe(OS.Running);
+    expect(statusToError(status('none', 'charge', dock(353))).errorStateId).toBe(DockError.BagFull);
+  });
+
+  it("a robot fault outranks the dock's", () => {
+    expect(statusToError(status('none', 'stuck', dock(353), 6)).errorStateId).toBe(ES.Stuck);
+  });
+
+  it('ignores a dock the robot does not know', () => {
+    expect(statusToError(status('none', 'charge', { dock: { known: false, state: 350 } })).errorStateId).toBe(ES.NoError);
+  });
+});
+
+describe('bin full', () => {
+  const full = { bin: { present: true, full: true } };
+  it('ignores the flicker while a self-emptying dock empties the bin (j5+, 2026-12-14)', () => {
+    expect(statusToError(status('clean', 'charge', { ...full, ...dock(301) })).errorStateId).toBe(ES.NoError);
+  });
+  it('reports a bin still full after the clean', () => {
+    expect(statusToError(status('none', 'charge', { ...full, ...dock(301) })).errorStateId).toBe(ES.DustBinFull);
+  });
+  it('reports it mid-clean only once a robot without such a dock stops', () => {
+    expect(statusToError(status('clean', 'run', full)).errorStateId).toBe(ES.NoError);
+    expect(statusToError(status('clean', 'stop', full)).errorStateId).toBe(ES.DustBinFull);
+  });
+});
+
+it('maps robot errors 36 and 43', () => {
+  expect(statusToError(status('none', 'charge', {}, 36)).errorStateId).toBe(DockError.BinNotEmptied);
+  expect(statusToError(status('clean', 'stuck', {}, 43)).errorStateId).toBe(ES.Stuck);
+});
+
+it('Error state and error always agree, as Matter requires', () => {
+  for (const cycle of ['none', 'clean', 'evac', 'dock'])
+    for (const phase of ['run', 'stop', 'charge', 'recharge', 'evac', 'hmUsrDock', 'hmMidMsn', 'stuck', 'padWash'])
+      for (const code of [301, 353])
+        for (const isFull of [true, false])
+          for (const error of [0, 6, 224]) {
+            const s = status(cycle, phase, { ...dock(code), bin: { full: isFull } }, error);
+            expect(statusToOperationalState(s) === OS.Error).toBe(statusToError(s).errorStateId !== ES.NoError);
+          }
+});

@@ -104,6 +104,21 @@ To retrieve `blid` / `password` without sharing iRobot credentials, run `npx @ka
 | Battery & charge state | Battery icon | `batPct` + `phase === 'charge'` |
 | Bin full / tank empty / stuck / dock failed | Error notification | mapped to Matter RVC error states + `OperationalError` event |
 
+### Dock status and alerts
+
+While docked, the robot reports what the dock is doing: emptying the dust bin, washing the mop pad, or refilling the water tank. Dock problems are reported as Matter errors once no clean is running, and don't stop you starting one:
+
+| Alert | Dock code |
+|---|---|
+| Dock bag missing | 350 |
+| Dock clogged | 351 |
+| Dock not sealing | 352 |
+| Dock bag full | 353 |
+| Dock not responding | 360 |
+| Dock needs attention | any other 350–399, except 355 |
+
+Matter has no standard error for these, so they use its manufacturer-specific range with a text label. Whether that text is shown depends on the app. iRobot doesn't document the codes; the meanings come from other open-source projects.
+
 ## Server vs bridged mode
 
 By default each robot is exposed as its **own independent Matter device** (`"serverMode": true`) with a separate QR code shown in the Matterbridge frontend. This is what other vacuum plugins do and what Apple Home / Google Home handle best — both controllers have historically struggled with bridged RVC devices (showing "Matterbridge / Aggregator" for metadata, ghost "unsupported device" cards, etc).

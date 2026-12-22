@@ -1,0 +1,48 @@
+/**
+ * Problems reported by the dock itself (`dock.state`), as Matter errors.
+ *
+ * Matter has no standard error for a dock's bag or air path (`DustBinFull` is
+ * the robot's own bin), so these use the range reserved for manufacturers,
+ * 0x80-0xBF, with the required `errorStateLabel`.
+ *
+ * iRobot doesn't document the codes. The ones named here are read the same way
+ * by several independent projects; other 350-399 codes are reported by number.
+ */
+
+import { RvcOperationalState } from 'matterbridge/matter/clusters';
+
+export const DockError = {
+  BagMissing: 0x80,
+  BagFull: 0x81,
+  Clogged: 0x82,
+  NotSealing: 0x83,
+  CannotCommunicate: 0x84,
+  /** The robot's own error 36: its bin was still full after emptying. */
+  BinNotEmptied: 0x85,
+  Other: 0x8f,
+} as const;
+
+const DOCK_ERRORS: Record<number, [id: number, label: string, details: string]> = {
+  350: [DockError.BagMissing, 'Dock bag missing', 'Put a bag in the dock and close the lid'],
+  351: [DockError.Clogged, 'Dock clogged', 'Clear the dock and robot suction ports'],
+  352: [DockError.NotSealing, 'Dock not sealing', 'Check the dock lid and the robot position'],
+  353: [DockError.BagFull, 'Dock bag full', 'Replace the bag in the dock'],
+  360: [DockError.CannotCommunicate, 'Dock not responding', 'Clean the contacts and re-dock the robot'],
+};
+
+/** `dock.state` values seen only while the robot is on the dock. */
+export function isOnDockState(code: number | undefined): boolean {
+  return code !== undefined && code >= 301 && code <= 304;
+}
+
+/** The Matter error for a `dock.state` code, or undefined if it isn't a fault. */
+export function dockErrorFor(code: number | undefined): RvcOperationalState.ErrorStateStruct | undefined {
+  // 355 is read as "bag almost full": a hint, not something that's wrong yet.
+  if (code === undefined || code < 350 || code > 399 || code === 355) return undefined;
+  const [errorStateId, errorStateLabel, details] = DOCK_ERRORS[code] ?? [
+    DockError.Other,
+    'Dock needs attention',
+    'Check the iRobot app',
+  ];
+  return { errorStateId, errorStateLabel, errorStateDetails: `${details} (code ${code})` };
+}

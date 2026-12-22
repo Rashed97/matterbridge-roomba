@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] — Unreleased
+
+### Added
+
+- **Dock activity.** Emptying the dust bin, washing the mop pad and refilling
+  the water tank are reported as Matter's `EmptyingDustBin`, `CleaningMop`
+  and `FillingWaterTank` states.
+- **Dock alerts**: bag missing, bag full, clogged, not sealing, not
+  responding. Matter has no standard errors for these, so they are
+  manufacturer-specific errors with a text label. They are raised only when
+  no clean is running, because Matter requires the Error state with any error.
+- `verboseState` logs the dock's status.
+
+### Fixed
+
+- **An unreachable robot was shown as cleaning.** Starting a clean always
+  reported success, so an offline robot could show as cleaning for days. The
+  command now fails with the reason and the mode doesn't change.
+- **False "dust bin full"** for a few seconds while a self-emptying dock
+  empties the bin.
+- **Running and Error could contradict each other** when the bin filled up
+  mid-clean. It is now reported once the robot stops.
+- Error 43 is reported as Stuck (iRobot: "move to a new area"), not as a
+  docking failure. Error 36 (bin still full after emptying) has its own error.
+- `phase=run` without a clean (picked up, or a dock rinsing itself) is no
+  longer shown as Running.
+
 ## [1.8.1] — 2026-12-22
 
 Fixes for the issues and pull requests reported on GitHub. Thanks to
@@ -543,6 +570,7 @@ workaround.
 Initial implementation. Exposes a single Roomba as a Matter RVC device with
 basic clean / pause / resume / dock commands and operational-state mapping.
 
+[1.9.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.9.0
 [1.8.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.1
 [1.8.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.0
 [1.7.3]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.7.3

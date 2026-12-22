@@ -5,6 +5,7 @@ import { CLEAN_MODE_DEEP_MOP, CLEAN_MODE_MOP, CLEAN_MODE_VACUUM_AND_MOP } from '
 vi.mock('matterbridge/devices', () => ({
   RoboticVacuumCleaner: class {},
   MatterbridgeRvcOperationalStateServer: {},
+  MatterbridgeRvcRunModeServer: class {},
 }));
 vi.mock('matterbridge', () => ({
   MatterbridgeServiceAreaServer: { with: () => ({}) },

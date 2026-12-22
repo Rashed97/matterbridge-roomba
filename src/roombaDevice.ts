@@ -3,9 +3,13 @@
  * Wraps the RoboticVacuumCleaner base class and handles command routing.
  */
 
-import { RoboticVacuumCleaner, MatterbridgeRvcOperationalStateServer } from 'matterbridge/devices';
+import {
+  RoboticVacuumCleaner,
+  MatterbridgeRvcOperationalStateServer,
+  MatterbridgeRvcRunModeServer,
+} from 'matterbridge/devices';
 import { MatterbridgeServiceAreaServer } from 'matterbridge';
-import { RvcRunMode, RvcCleanMode, RvcOperationalState, ServiceArea } from 'matterbridge/matter/clusters';
+import { ModeBase, RvcRunMode, RvcCleanMode, RvcOperationalState, ServiceArea } from 'matterbridge/matter/clusters';
 import type { AnsiLogger } from 'matterbridge/logger';
 import type { RoombaConnection, RoombaInfo, RoombaStatus, RoombaRoomConfig, RoombaMapConfig } from './roombaConnection.js';
 import { buildSupportedAreas, buildSupportedMaps, isRoomEnabled } from './serviceAreaBuilder.js';
@@ -17,6 +21,23 @@ export interface RoomConfigUpdate {
   maps?: RoombaMapConfig[];
   pmapId?: string;
   userPmapvId?: string;
+}
+
+/**
+ * matterbridge answers ChangeToMode with Success and switches to Cleaning no
+ * matter what the plugin's handler did. When the robot can't be reached or
+ * refuses, answer GenericFailure and leave the mode alone; otherwise
+ * controllers show an offline robot as cleaning indefinitely.
+ */
+class RoombaRunModeServer extends MatterbridgeRvcRunModeServer {
+  override async changeToMode(request: ModeBase.ChangeToModeRequest): Promise<ModeBase.ChangeToModeResponse> {
+    try {
+      return await super.changeToMode(request);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return { status: ModeBase.ModeChangeStatus.GenericFailure, statusText: reason.slice(0, 64) };
+    }
+  }
 }
 
 /**
@@ -57,6 +78,18 @@ class RoombaVacuumCleaner extends RoboticVacuumCleaner {
         progress: [],
       },
     );
+    return this;
+  }
+
+  /** Report failed starts to the controller (see RoombaRunModeServer). */
+  override createDefaultRvcRunModeClusterServer(
+    currentMode?: number,
+    supportedModes?: RvcRunMode.ModeOption[],
+  ): this {
+    this.behaviors.require(RoombaRunModeServer, {
+      supportedModes: supportedModes ?? [],
+      currentMode: currentMode ?? RUN_MODE_IDLE,
+    });
     return this;
   }
 
@@ -117,6 +150,7 @@ import {
   CLEAN_MODE_DEEP_MOP,
   statusToRunMode,
   hideEndedMission,
+  statusToError,
   statusToOperationalState,
   errorCodeToMatterError,
   batteryToChargeLevel,
@@ -259,6 +293,10 @@ const SUPPORTED_OP_STATES: RvcOperationalState.OperationalStateStruct[] = [
   { operationalStateId: RvcOperationalState.OperationalState.SeekingCharger },
   { operationalStateId: RvcOperationalState.OperationalState.Charging },
   { operationalStateId: RvcOperationalState.OperationalState.Docked },
+  // What the dock is doing to the robot.
+  { operationalStateId: RvcOperationalState.OperationalState.EmptyingDustBin },
+  { operationalStateId: RvcOperationalState.OperationalState.CleaningMop },
+  { operationalStateId: RvcOperationalState.OperationalState.FillingWaterTank },
 ];
 
 
@@ -876,7 +914,9 @@ export class RoombaDevice {
           }
         }
       } catch (err) {
+        this.missionStartedByUs = this.missionActive && this.missionStartedByUs;
         this.log.warn(`Failed to change run mode: ${err}`);
+        throw err; // RoombaRunModeServer turns this into a failure response.
       }
     });
 
@@ -1589,6 +1629,7 @@ export class RoombaDevice {
   private invalidatePushedModeState(): void {
     this.lastPushed.opState = undefined;
     this.lastPushed.runMode = undefined;
+    this.lastPushed.errorStateId = undefined;
   }
   /**
    * Mission-level state carried across state updates so we can synthesize a
@@ -1628,22 +1669,16 @@ export class RoombaDevice {
         this.lastPushed.runMode = runMode;
       }
 
-      const opState = statusToOperationalState(reported);
+      // tankLvl is 0 on robots without a tank, so only trust "empty" once we've
+      // seen water in it.
+      if (status.tankLevel > 0) this.robotHasSeenTank = true;
+      const errorState = statusToError(reported, { hasTank: this.robotHasSeenTank });
+      const opState = statusToOperationalState(reported, errorState);
       if (opState !== this.lastPushed.opState) {
         this.device.setAttribute('rvcOperationalState', 'operationalState', opState, this.log);
         this.lastPushed.opState = opState;
       }
 
-      // Roomba reports bin-full and tank-empty as separate booleans from the
-      // numeric errorCode — fold both into the error struct so Apple Home / HA
-      // can surface them via the standard RvcOperationalState error notification.
-      const errorState = errorCodeToMatterError(status.errorCode, {
-        binFull: status.binFull,
-        // Only treat tankLvl=0 as "tank empty" on models that have a tank at all
-        // (mop-equipped). tankLevel > 0 at least once in a mission proves it.
-        tankEmpty: this.robotHasSeenTank && status.tankLevel === 0,
-      });
-      if (status.tankLevel > 0) this.robotHasSeenTank = true;
       if (errorState.errorStateId !== this.lastPushed.errorStateId) {
         // Setting the attribute is sufficient — matter.js's
         // OperationalStateServer reacts to the `operationalError` attribute
@@ -1657,7 +1692,8 @@ export class RoombaDevice {
         this.device.setAttribute('rvcOperationalState', 'operationalError', errorState, this.log);
         if (errorState.errorStateId !== RvcOperationalState.ErrorState.NoError) {
           this.log.info(
-            `Robot error transition: id=${errorState.errorStateId} (Roomba errorCode=${status.errorCode}, binFull=${status.binFull}, tankLevel=${status.tankLevel})`,
+            `Robot error transition: id=${errorState.errorStateId} (Roomba errorCode=${status.errorCode}, binFull=${status.binFull}, tankLevel=${status.tankLevel}, dock=${status.dockState ?? 'n/a'})` +
+              (errorState.errorStateLabel ? ` "${errorState.errorStateLabel}"` : ''),
           );
         }
         this.lastPushed.errorStateId = errorState.errorStateId;

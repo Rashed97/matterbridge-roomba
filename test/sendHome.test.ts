@@ -18,6 +18,7 @@ vi.mock('matterbridge/devices', () => ({
     async triggerEvent(): Promise<void> {}
   },
   MatterbridgeRvcOperationalStateServer: {},
+  MatterbridgeRvcRunModeServer: class {},
 }));
 vi.mock('matterbridge', () => ({ MatterbridgeServiceAreaServer: { with: () => ({}) } }));
 
@@ -79,7 +80,7 @@ it('RunMode Idle ends the mission of a stuck robot instead of docking it', async
 });
 
 it('replays a two-room clean sent home from the first room (j8 log, 2026-12-22)', async () => {
-  const { Running, SeekingCharger, Docked, Charging } = RvcOperationalState.OperationalState;
+  const { Running, SeekingCharger, EmptyingDustBin, Charging } = RvcOperationalState.OperationalState;
   const { Skipped } = ServiceArea.OperationalStatus;
   const rooms = [
     { areaId: 3, regionId: '3', name: 'Lounge' },
@@ -109,7 +110,7 @@ it('replays a two-room clean sent home from the first room (j8 log, 2026-12-22)'
 
   // On the dock the robot still reports cycle=clean; Home must not see that.
   robot('evac');
-  expect(attributes).toMatchObject({ currentMode: RUN_MODE_IDLE, operationalState: Docked });
+  expect(attributes).toMatchObject({ currentMode: RUN_MODE_IDLE, operationalState: EmptyingDustBin });
   robot('charge');
   expect(attributes).toMatchObject({ currentMode: RUN_MODE_IDLE, operationalState: Charging });
   expect(connection.calls.at(-1)).toBe('stop');
