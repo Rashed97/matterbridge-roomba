@@ -3,14 +3,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { Environment, ServerNode } from 'matterbridge/matter';
-import { RoombaDevice } from '../src/roombaDevice.js';
 import type { RoombaFamily } from '../src/roombaConnection.js';
 
 /**
  * Builds the real endpoint on a real matter.js node, so spec violations that
  * would stop the robot from loading (issue #3: a single clean mode) fail here.
+ *
+ * Skipped on Node 18, where current matter.js can't load its Node.js platform
+ * package. The imports are dynamic for the same reason.
  */
+const supported = Number(process.versions.node.split('.')[0]) >= 20;
+
 const dir = mkdtempSync(join(tmpdir(), 'roomba-matter-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -21,7 +24,7 @@ class FakeConnection extends EventEmitter {
   getDeviceName = (): string => 'Test';
 }
 
-describe('registers on a real Matter node', () => {
+describe.skipIf(!supported)('registers on a real Matter node', () => {
   it.each<[RoombaFamily, boolean]>([
     ['mop', false],
     ['vacuum', false],
@@ -30,6 +33,8 @@ describe('registers on a real Matter node', () => {
     ['swappable', true],
     ['combo', true],
   ])('%s (pass/boost settings: %s)', async (family, caps) => {
+    const { Environment, ServerNode } = await import('matterbridge/matter');
+    const { RoombaDevice } = await import('../src/roombaDevice.js');
     const id = `${family}-${caps}`;
     const environment = new Environment(id, Environment.default);
     environment.vars.set('storage.path', join(dir, id));
