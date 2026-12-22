@@ -986,6 +986,7 @@ export class RoombaDevice {
       // the dock (see `stopOnceDocked` in updateMatterState).
       const status = this.connection.getStatus();
       this.endRequested = status.missionInProgress;
+      this.headedHome = false;
       if (status.charging && status.missionInProgress) {
         // Already on the dock with a paused/just-started mission: nothing to
         // drive home. End the mission so it can't auto-resume.
@@ -1570,6 +1571,8 @@ export class RoombaDevice {
   private stopOnceDocked = false;
   /** The user sent the robot home mid-mission: the mission is over, not paused. */
   private endRequested = false;
+  /** Seen driving home since that request (it keeps running briefly at first). */
+  private headedHome = false;
   /** True when the current mission was dispatched by this plugin (startCleaning). */
   private missionStartedByUs = false;
   /** Last updateMatterState failure, so a persistent failure logs once at warn, not every 2s. */
@@ -1610,6 +1613,14 @@ export class RoombaDevice {
   updateMatterState(status: RoombaStatus): void {
     if (!this.endpointActive) return;
     try {
+      if (this.endRequested && status.docking) this.headedHome = true;
+      if (this.endRequested && this.headedHome && status.running) {
+        // Cleaning again after heading home: resumed from the robot's button or
+        // the iRobot app. Without this, its next recharge would end the clean.
+        this.log.info('Clean resumed after Send to Dock; keeping it going');
+        this.endRequested = false;
+        this.stopOnceDocked = false;
+      }
       const reported = hideEndedMission(status, this.endRequested);
       const runMode = statusToRunMode(reported);
       if (runMode !== this.lastPushed.runMode) {

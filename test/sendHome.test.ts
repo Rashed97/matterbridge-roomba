@@ -118,9 +118,44 @@ it('replays a two-room clean sent home from the first room (j8 log, 2026-12-22)'
   expect((attributes.progress as Array<{ status: number }>).map((p) => p.status)).toEqual([Skipped, Skipped]);
 });
 
-it('still reports a mid-clean recharge as an open mission', async () => {
-  const { hideEndedMission } = await import('../src/stateMapping.js');
-  const recharging = { docked: true, missionInProgress: true, cycle: 'clean' } as never;
-  expect(hideEndedMission(recharging, false)).toMatchObject({ missionInProgress: true });
-  expect(hideEndedMission(recharging, true)).toMatchObject({ missionInProgress: false });
+describe('recharging mid-clean', () => {
+  const { Charging, Running } = RvcOperationalState.OperationalState;
+
+  function start() {
+    const device = new RoombaDevice(connection as never, log as never, 'SERIAL', [], true);
+    device.markActive();
+    return (phase: string, cycle = 'clean', batteryLevel = 15): void => {
+      const charging = phase === 'charge' || phase === 'recharge';
+      connection.status = {
+        running: phase === 'run', charging, docked: charging || phase === 'evac',
+        docking: phase === 'hmUsrDock' || phase === 'hmMidMsn', paused: phase === 'stop' && cycle !== 'none',
+        stuck: false, missionInProgress: cycle !== 'none', phase, cycle, batteryLevel, errorCode: 0,
+        binFull: false, tankLevel: 0, missionSqft: 0, missionElapsedMin: 0, avgMissionMin: 0,
+      } as never;
+      device.updateMatterState(connection.status as never);
+    };
+  }
+
+  it('stays an open clean and is never stopped', () => {
+    const robot = start();
+    robot('run');
+    robot('hmMidMsn');
+    robot('recharge');
+    expect(attributes).toMatchObject({ currentMode: RUN_MODE_CLEANING, operationalState: Charging });
+    robot('run', 'clean', 90);
+    expect(attributes).toMatchObject({ currentMode: RUN_MODE_CLEANING, operationalState: Running });
+    expect(connection.calls).toEqual([]);
+  });
+
+  it('is not cut short by an earlier Send to Dock the user undid on the robot', async () => {
+    const robot = start();
+    robot('run');
+    await goHome();
+    robot('hmUsrDock');
+    robot('run'); // resumed with the robot's button or the iRobot app
+    robot('hmMidMsn');
+    robot('recharge');
+    expect(attributes).toMatchObject({ currentMode: RUN_MODE_CLEANING, operationalState: Charging });
+    expect(connection.calls).not.toContain('stop');
+  });
 });

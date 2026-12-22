@@ -36,6 +36,8 @@ Fixes for the issues and pull requests reported on GitHub. Thanks to
 - **"Charging, resume cleaning later" after Send to Dock.** The robot keeps
   the clean open for up to half a minute after docking. Controllers are now
   told it's over as soon as the robot is on the dock.
+- **A clean resumed after Send to Dock was ended at its next recharge** when
+  it was resumed from the robot's button or the iRobot app.
 - **Unfinished rooms marked Completed.** Sending the robot home early now
   marks the current and remaining rooms as Skipped.
 
