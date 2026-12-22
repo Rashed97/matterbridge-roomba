@@ -127,7 +127,7 @@ The plugin exposes clean modes based on your robot's family:
 |---|---|---|
 | Vacuum-only | 900-series, i1–i4, s9 (non-combo) | `Vacuum`, `Deep Clean` |
 | Swappable | j5, j6, some i7s | `Vacuum`, `Deep Clean`, `Mop` |
-| Combo | j7 Combo, j9 Combo, s9+ Combo | `Vacuum`, `Deep Clean`, `Mop`, `Vacuum then Mop` |
+| Combo | j7 Combo, j9 Combo, s9+ Combo | `Vacuum`, `Deep Clean`, `Mop`, `Vacuum & Mop` |
 | Mop-only | Braava m6, m8 | `Mop` |
 
 Family is detected at startup from the robot's SKU (`sku` in MQTT state). Check the startup log:
@@ -149,7 +149,7 @@ Matterbridge's cluster server doesn't let plugins reject the Matter `changeToMod
 
 Bin and tank are integrated. The robot auto-picks the right tool per surface (vacuum on carpet, mop on hard floor). All clean modes are always available.
 
-When `Mop` or `Vacuum then Mop` is selected but the robot reports `detectedPad: invalid` (pad misseated), the plugin blocks the clean with *"Mop pad is missing or not detected. Reseat the pad."*
+When `Mop` or `Vacuum & Mop` is selected but the robot reports `detectedPad: invalid` (pad misseated), the plugin blocks the clean with *"Mop pad is missing or not detected. Reseat the pad."*
 
 ### 4c. Mop-only models (Braava)
 

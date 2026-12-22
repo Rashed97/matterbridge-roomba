@@ -110,7 +110,7 @@ import {
   RUN_MODE_MAPPING,
   CLEAN_MODE_VACUUM,
   CLEAN_MODE_MOP,
-  CLEAN_MODE_VACUUM_THEN_MOP,
+  CLEAN_MODE_VACUUM_AND_MOP,
   CLEAN_MODE_DEEP_CLEAN,
   CLEAN_MODE_MAX,
   CLEAN_MODE_QUICK,
@@ -136,7 +136,7 @@ const SUPPORTED_RUN_MODES: RvcRunMode.ModeOption[] = [
  *   - mop-only robots (Braava m-series): [Mop]
  *   - swappable (j5/j6 with sold-separately mop reservoir): [Vacuum, Mop]
  *     Runtime gating rejects the mode that doesn't match the installed tool.
- *   - combo (j7/j9 Combo, auto-switching): [Vacuum, Mop, VacuumThenMop]
+ *   - combo (j7/j9 Combo, auto-switching): [Vacuum, Mop, Vacuum & Mop]
  *     Also expose DeepClean which maps to Roomba's two-pass carpet mode.
  *
  * We always include at least one entry (Matter conformance requires a non-empty
@@ -148,7 +148,7 @@ interface CleanModeCapabilities {
   carpetBoost: boolean;
 }
 
-function buildSupportedCleanModes(
+export function buildSupportedCleanModes(
   family: RoombaFamily,
   caps: CleanModeCapabilities,
 ): RvcCleanMode.ModeOption[] {
@@ -212,12 +212,13 @@ function buildSupportedCleanModes(
   }
   if (addCombo) {
     modes.push({
-      label: 'Vacuum then Mop',
-      mode: CLEAN_MODE_VACUUM_THEN_MOP,
-      // Matter's VacuumThenMop tag is the semantic one; carry Vacuum+Mop too so
-      // older controllers that only look at primary tags still understand it.
+      label: 'Vacuum & Mop',
+      mode: CLEAN_MODE_VACUUM_AND_MOP,
+      // Combo robots vacuum and mop in the same pass, which Matter expresses as
+      // a mode tagged both Vacuum and Mop. Apple Home groups clean modes by
+      // tag set and shows [Vacuum, Mop] as "Vacuum & Mop", so this mode makes that
+      // list entry in Apple Home selectable.
       modeTags: [
-        { value: RvcCleanMode.ModeTag.VacuumThenMop },
         { value: RvcCleanMode.ModeTag.Vacuum },
         { value: RvcCleanMode.ModeTag.Mop },
       ],
@@ -1003,7 +1004,7 @@ export class RoombaDevice {
       newMode === CLEAN_MODE_MAX ||
       newMode === CLEAN_MODE_QUICK;
     const isMopMode = newMode === CLEAN_MODE_MOP;
-    const isComboMode = newMode === CLEAN_MODE_VACUUM_THEN_MOP;
+    const isComboMode = newMode === CLEAN_MODE_VACUUM_AND_MOP;
 
     if (this.family === 'swappable') {
       if (isMopMode && !tool.mopInstalled) {
@@ -1029,14 +1030,14 @@ export class RoombaDevice {
   }
 
   /**
-   * For mop-involving clean modes (Mop, VacuumThenMop), sanity-check the
+   * For mop-involving clean modes (Mop, Vacuum & Mop), sanity-check the
    * robot's tank/pad state BEFORE we dispatch the command. Returns the Matter
    * errorStateId + human-readable statusText when the mission would fail, or
    * null when we're good to go. Vacuum-only modes always return null.
    */
   private preRunMopGuard(mode: number): { errorStateId: number; statusText: string } | null {
     const isMopMode = mode === CLEAN_MODE_MOP;
-    const isComboMode = mode === CLEAN_MODE_VACUUM_THEN_MOP;
+    const isComboMode = mode === CLEAN_MODE_VACUUM_AND_MOP;
     if (!isMopMode && !isComboMode) return null;
     const status = this.connection.getStatus();
     const tool = status.installedTool;

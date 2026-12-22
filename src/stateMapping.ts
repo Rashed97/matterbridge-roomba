@@ -18,7 +18,7 @@ export const RUN_MODE_MAPPING = 3;
 // the plugin applies to the robot via `applyCleaningPreset` before starting a clean.
 export const CLEAN_MODE_VACUUM = 1; // default behavior: Auto boost + Auto passes
 export const CLEAN_MODE_MOP = 2;
-export const CLEAN_MODE_VACUUM_THEN_MOP = 3;
+export const CLEAN_MODE_VACUUM_AND_MOP = 3;
 export const CLEAN_MODE_DEEP_CLEAN = 4; // Performance boost + Two passes
 export const CLEAN_MODE_MAX = 5; // Performance boost + Auto passes
 export const CLEAN_MODE_QUICK = 6; // Eco boost + One pass
