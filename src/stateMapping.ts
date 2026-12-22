@@ -42,6 +42,18 @@ export function statusToRunMode(status: RoombaStatus): number {
 }
 
 /**
+ * After "Send to Dock" the robot keeps its mission open (paused) until the
+ * plugin ends it on the dock and the robot confirms, 20-35 s in all. Reporting
+ * that as a mission that is charging makes Apple Home say "Charging, resume
+ * cleaning later". The user asked for the end, so once it is on the dock,
+ * report the mission as over.
+ */
+export function hideEndedMission(status: RoombaStatus, endRequested: boolean): RoombaStatus {
+  if (!endRequested || !status.docked) return status;
+  return { ...status, missionInProgress: false, cycle: 'none' };
+}
+
+/**
  * Map Roomba status to a Matter RvcOperationalState. We prioritise reporting
  * actively cleaning / returning home over a full bin, because the robot is still
  * in motion and controllers show "Cleaning" as the primary UI affordance — the
@@ -78,12 +90,12 @@ export function statusToOperationalState(status: RoombaStatus): number {
       ? RvcOperationalState.OperationalState.Docked
       : RvcOperationalState.OperationalState.Charging;
   }
+  if (status.docked) {
+    // `phase=evac`: on the dock, bin being emptied, so a full bin is expected.
+    return RvcOperationalState.OperationalState.Docked;
+  }
   if (status.binFull) {
     return RvcOperationalState.OperationalState.Error;
-  }
-  if (status.docked) {
-    // `phase=evac`: on the dock, bin being emptied.
-    return RvcOperationalState.OperationalState.Docked;
   }
   // Not running, not paused, not heading home, not on the dock: the robot is
   // idle ON THE FLOOR (`phase=stop` with no mission) — e.g. a cancelled

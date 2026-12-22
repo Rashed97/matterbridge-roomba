@@ -33,6 +33,11 @@ Fixes for the issues and pull requests reported on GitHub. Thanks to
 - **Shown as Stopped while the dock empties the bin**, and slow updates while
   paused (from [#5](https://github.com/Rashed97/matterbridge-roomba/pull/5) by
   @EzraBrooks).
+- **"Charging, resume cleaning later" after Send to Dock.** The robot keeps
+  the clean open for up to half a minute after docking. Controllers are now
+  told it's over as soon as the robot is on the dock.
+- **Unfinished rooms marked Completed.** Sending the robot home early now
+  marks the current and remaining rooms as Skipped.
 
 ### Added
 

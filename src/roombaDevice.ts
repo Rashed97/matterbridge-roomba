@@ -116,6 +116,7 @@ import {
   CLEAN_MODE_QUICK,
   CLEAN_MODE_DEEP_MOP,
   statusToRunMode,
+  hideEndedMission,
   statusToOperationalState,
   errorCodeToMatterError,
   batteryToChargeLevel,
@@ -953,6 +954,7 @@ export class RoombaDevice {
       // docked" from an earlier goHome must not kill it when the robot passes
       // through the dock.
       this.stopOnceDocked = false;
+      this.endRequested = false;
       try {
         await this.connection.resume();
       } catch (err) {
@@ -983,6 +985,7 @@ export class RoombaDevice {
       // deal with the resume loop by stopping once the robot is actually on
       // the dock (see `stopOnceDocked` in updateMatterState).
       const status = this.connection.getStatus();
+      this.endRequested = status.missionInProgress;
       if (status.charging && status.missionInProgress) {
         // Already on the dock with a paused/just-started mission: nothing to
         // drive home. End the mission so it can't auto-resume.
@@ -1008,6 +1011,7 @@ export class RoombaDevice {
       await this.connection.dock();
     } catch (err) {
       this.stopOnceDocked = false;
+      this.endRequested = false;
       throw err;
     }
   }
@@ -1109,6 +1113,7 @@ export class RoombaDevice {
     // and drop any pending "stop once docked" from an earlier goHome.
     this.missionStartedByUs = true;
     this.stopOnceDocked = false;
+    this.endRequested = false;
     // Gate against tool-mismatch: swappable robots can't do Mop with the bin
     // installed or Vacuum with the mop reservoir installed. Throw early so the
     // user sees a helpful message in the log and Matter's RvcOperationalState
@@ -1407,11 +1412,20 @@ export class RoombaDevice {
    * Operating becomes Skipped (the mission ended before that area was done)
    * and any Pending entries stay Pending (per spec — "not yet started").
    */
-  private finalizeMissionProgress(errored: boolean): void {
+  private finalizeMissionProgress(errored: boolean, cutShort = false): void {
     if (this.missionProgress.length === 0) return;
     let changed = false;
     for (const entry of this.missionProgress) {
-      if (errored) {
+      if (cutShort) {
+        // Sent home early: the current and remaining rooms weren't finished.
+        if (
+          entry.status === ServiceArea.OperationalStatus.Operating ||
+          entry.status === ServiceArea.OperationalStatus.Pending
+        ) {
+          entry.status = ServiceArea.OperationalStatus.Skipped;
+          changed = true;
+        }
+      } else if (errored) {
         if (entry.status === ServiceArea.OperationalStatus.Operating) {
           entry.status = ServiceArea.OperationalStatus.Skipped;
           changed = true;
@@ -1554,6 +1568,8 @@ export class RoombaDevice {
    * robot halts in place). Cleared on mission end or when a new clean starts.
    */
   private stopOnceDocked = false;
+  /** The user sent the robot home mid-mission: the mission is over, not paused. */
+  private endRequested = false;
   /** True when the current mission was dispatched by this plugin (startCleaning). */
   private missionStartedByUs = false;
   /** Last updateMatterState failure, so a persistent failure logs once at warn, not every 2s. */
@@ -1594,13 +1610,14 @@ export class RoombaDevice {
   updateMatterState(status: RoombaStatus): void {
     if (!this.endpointActive) return;
     try {
-      const runMode = statusToRunMode(status);
+      const reported = hideEndedMission(status, this.endRequested);
+      const runMode = statusToRunMode(reported);
       if (runMode !== this.lastPushed.runMode) {
         this.device.setAttribute('rvcRunMode', 'currentMode', runMode, this.log);
         this.lastPushed.runMode = runMode;
       }
 
-      const opState = statusToOperationalState(status);
+      const opState = statusToOperationalState(reported);
       if (opState !== this.lastPushed.opState) {
         this.device.setAttribute('rvcOperationalState', 'operationalState', opState, this.log);
         this.lastPushed.opState = opState;
@@ -1738,11 +1755,12 @@ export class RoombaDevice {
           // Matter 1.4 §1.17.5.6 semantics — Pending stays Pending on error
           // because "not yet started".
           const errored = completionErrorCode !== RvcOperationalState.ErrorState.NoError;
-          this.finalizeMissionProgress(errored);
+          this.finalizeMissionProgress(errored, this.endRequested);
           this.missionActive = false;
           this.missionLastError = 0;
           this.missionStartedByUs = false;
           this.stopOnceDocked = false;
+          this.endRequested = false;
         }
 
         if (this.lastPushed.currentArea !== null) {

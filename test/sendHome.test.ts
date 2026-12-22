@@ -1,16 +1,21 @@
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { RUN_MODE_IDLE } from '../src/stateMapping.js';
+import { RvcOperationalState, ServiceArea } from 'matterbridge/matter/clusters';
+import { RUN_MODE_CLEANING, RUN_MODE_IDLE } from '../src/stateMapping.js';
 
 type Handler = (arg: { request: { newMode: number } }) => Promise<void>;
 const handlers = new Map<string, Handler>();
+const attributes: Record<string, unknown> = {};
 
 vi.mock('matterbridge/devices', () => ({
   RoboticVacuumCleaner: class {
     addCommandHandler(name: string, fn: Handler): void {
       handlers.set(name, fn);
     }
-    setAttribute(): void {}
+    setAttribute(_cluster: string, name: string, value: unknown): void {
+      attributes[name] = value;
+    }
+    async triggerEvent(): Promise<void> {}
   },
   MatterbridgeRvcOperationalStateServer: {},
 }));
@@ -24,6 +29,7 @@ class FakeConnection extends EventEmitter {
   getStatus = () => this.status;
   getDeviceName = () => 'Test';
   stop = async () => void this.calls.push('stop');
+  cleanRoom = async () => void this.calls.push('cleanRoom');
   dock = async () => void this.calls.push('dock');
   pause = async () => {
     this.calls.push('pause');
@@ -70,4 +76,51 @@ it('RunMode Idle ends the mission of a stuck robot instead of docking it', async
   connection.status = { ...connection.status, stuck: true, missionInProgress: true };
   await endClean();
   expect(connection.calls).toEqual(['stop']);
+});
+
+it('replays a two-room clean sent home from the first room (j8 log, 2026-12-22)', async () => {
+  const { Running, SeekingCharger, Docked, Charging } = RvcOperationalState.OperationalState;
+  const { Skipped } = ServiceArea.OperationalStatus;
+  const rooms = [
+    { areaId: 3, regionId: '3', name: 'Lounge' },
+    { areaId: 1, regionId: '1', name: 'Kitchen' },
+  ];
+  const device = new RoombaDevice(connection as never, log as never, 'SERIAL', rooms, true, 'PMAP', 'V1');
+  device.markActive();
+  const robot = (phase: string, cycle = 'clean', batteryLevel = 90): void => {
+    const charging = phase === 'charge';
+    connection.status = {
+      running: phase === 'run', charging, docked: charging || phase === 'evac', docking: phase === 'hmUsrDock',
+      paused: phase === 'stop' && cycle !== 'none', stuck: false, missionInProgress: cycle !== 'none',
+      phase, cycle, batteryLevel, errorCode: 0, binFull: phase === 'evac', tankLevel: 0,
+      missionSqft: 0, missionElapsedMin: 0, avgMissionMin: 0,
+    } as never;
+    device.updateMatterState(connection.status as never);
+  };
+  robot('charge', 'none');
+  await handlers.get('selectAreas')!({ request: { newAreas: [3, 1] } } as never);
+  await handlers.get('RvcRunMode.changeToMode')!({ request: { newMode: RUN_MODE_CLEANING } });
+  robot('run');
+  expect(attributes).toMatchObject({ currentMode: RUN_MODE_CLEANING, operationalState: Running });
+
+  await goHome();
+  robot('hmUsrDock');
+  expect(attributes.operationalState).toBe(SeekingCharger);
+
+  // On the dock the robot still reports cycle=clean; Home must not see that.
+  robot('evac');
+  expect(attributes).toMatchObject({ currentMode: RUN_MODE_IDLE, operationalState: Docked });
+  robot('charge');
+  expect(attributes).toMatchObject({ currentMode: RUN_MODE_IDLE, operationalState: Charging });
+  expect(connection.calls.at(-1)).toBe('stop');
+
+  robot('charge', 'none');
+  expect((attributes.progress as Array<{ status: number }>).map((p) => p.status)).toEqual([Skipped, Skipped]);
+});
+
+it('still reports a mid-clean recharge as an open mission', async () => {
+  const { hideEndedMission } = await import('../src/stateMapping.js');
+  const recharging = { docked: true, missionInProgress: true, cycle: 'clean' } as never;
+  expect(hideEndedMission(recharging, false)).toMatchObject({ missionInProgress: true });
+  expect(hideEndedMission(recharging, true)).toMatchObject({ missionInProgress: false });
 });
