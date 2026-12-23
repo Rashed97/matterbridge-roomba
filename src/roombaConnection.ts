@@ -743,12 +743,12 @@ export class RoombaConnection extends EventEmitter {
    */
   private logStateDelta(state: RobotState): void {
     if (state.cleanMissionStatus) {
-      const cms = state.cleanMissionStatus as typeof state.cleanMissionStatus & { sqft?: number };
-      const sig = `${cms.cycle}|${cms.phase}|${cms.mssnM}|${cms.sqft ?? ''}|${cms.error}|${cms.nMssn}|${cms.notReady}`;
+      const cms = state.cleanMissionStatus as typeof state.cleanMissionStatus & { sqft?: number; operatingMode?: number };
+      const sig = `${cms.cycle}|${cms.phase}|${cms.operatingMode ?? ''}|${cms.mssnM}|${cms.sqft ?? ''}|${cms.error}|${cms.nMssn}|${cms.notReady}`;
       if (sig !== this.lastVerboseSignatures.mission) {
         this.lastVerboseSignatures.mission = sig;
         this.log.info(
-          `[mission] cycle=${cms.cycle} phase=${cms.phase} mssnM=${cms.mssnM} ` +
+          `[mission] cycle=${cms.cycle} phase=${cms.phase} mode=${cms.operatingMode ?? '-'} mssnM=${cms.mssnM} ` +
             `sqft=${cms.sqft ?? '-'} err=${cms.error} nMssn=${cms.nMssn} notReady=${cms.notReady}`,
         );
       }
