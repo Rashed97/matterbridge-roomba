@@ -897,6 +897,11 @@ export class RoombaConnection extends EventEmitter {
     return { binInstalled, mopInstalled, padFaulted };
   }
 
+  /** The last command the robot accepted, from any source (app, schedule, button, us). */
+  getLastCommand(): RobotState['lastCommand'] {
+    return this.latestState.lastCommand;
+  }
+
   getStatus(): RoombaStatus {
     const s = this.latestState;
     const phase = s.cleanMissionStatus?.phase ?? 'charge';

@@ -32,6 +32,8 @@ class FakeConnection extends EventEmitter {
   status = { running: false, charging: false, docked: false, docking: false, paused: false, stuck: false, missionInProgress: false };
   getStatus = () => this.status;
   getDeviceName = () => 'Test';
+  lastCommand: object | undefined;
+  getLastCommand = () => this.lastCommand;
   stop = async () => void this.calls.push('stop');
   cleanRoom = async () => void this.calls.push('cleanRoom');
   dock = async () => void this.calls.push('dock');
@@ -161,5 +163,76 @@ describe('recharging mid-clean', () => {
     robot('recharge');
     expect(attributes).toMatchObject({ currentMode: RUN_MODE_CLEANING, operationalState: Charging });
     expect(connection.calls).not.toContain('stop');
+  });
+});
+
+describe('cleans started outside Matter', () => {
+  const { Operating, Pending } = ServiceArea.OperationalStatus;
+  // Poomba's schedule, 2026-12-23: room 0 and zone 0 are different places.
+  const rooms = [
+    { areaId: 3, regionId: '3', regionType: 'rid', name: 'Lounge' },
+    { areaId: 1, regionId: '1', regionType: 'rid', name: 'Kitchen' },
+    { areaId: 0, regionId: '0', regionType: 'rid', name: 'Dining Room' },
+    { areaId: 1727997955, regionId: '0', regionType: 'zid', name: 'Pantry' },
+  ];
+  const region = (region_id: string, type = 'rid') => ({ region_id, type });
+  const command = (over: object = {}) => ({
+    command: 'start', initiator: 'schedule', time: Math.floor(Date.now() / 1000), pmap_id: 'PMAP',
+    regions: [region('3'), region('1'), region('0'), region('0', 'zid')], ...over,
+  });
+  const progress = () => (attributes.progress as Array<{ areaId: number; status: number }>).map((p) => [p.areaId, p.status]);
+
+  function start() {
+    for (const k of Object.keys(attributes)) delete attributes[k];
+    const device = new RoombaDevice(connection as never, log as never, 'SERIAL', rooms, true, 'PMAP', 'V1');
+    device.markActive();
+    return (cycle: string): void => {
+      const active = cycle !== 'none';
+      connection.status = {
+        running: active, charging: !active, docked: !active, docking: false, paused: false, stuck: false,
+        missionInProgress: active, phase: active ? 'run' : 'charge', cycle, batteryLevel: 90, errorCode: 0, binFull: false,
+        tankLevel: 0, missionSqft: 0, missionElapsedMin: 0, avgMissionMin: 0,
+      } as never;
+      device.updateMatterState(connection.status as never);
+    };
+  }
+  const allRooms = [[3, Operating], [1, Pending], [0, Pending], [1727997955, Pending]];
+
+  it('shows the rooms of a scheduled clean', () => {
+    const robot = start();
+    robot('none');
+    connection.lastCommand = command();
+    robot('clean');
+    expect(attributes).toMatchObject({ currentArea: 3, selectedAreas: [3, 1, 0, 1727997955] });
+    expect(progress()).toEqual(allRooms);
+  });
+
+  it('waits for a room list that arrives after the clean has started', () => {
+    const robot = start();
+    robot('none');
+    connection.lastCommand = command({ time: Math.floor(Date.now() / 1000) - 86_400, regions: [region('1')] });
+    robot('clean');
+    expect(attributes.selectedAreas).toBeUndefined(); // yesterday's command
+    connection.lastCommand = command();
+    robot('clean');
+    expect(progress()).toEqual(allRooms);
+  });
+
+  it('picks up a clean already under way when the plugin starts', () => {
+    const robot = start();
+    connection.lastCommand = command({ time: Math.floor(Date.now() / 1000) - 15 * 60 });
+    robot('clean');
+    expect(attributes.selectedAreas).toEqual([3, 1, 0, 1727997955]);
+    expect(attributes.currentArea).toBe(1); // 15 min in, at 10 min per room
+  });
+
+  it('shows no rooms for a whole-home clean or another map', () => {
+    for (const over of [{ regions: undefined }, { select_all: true }, { pmap_id: 'OTHER' }]) {
+      const robot = start();
+      robot('none');
+      connection.lastCommand = command(over);
+      robot('clean');
+      expect(attributes.selectedAreas).toBeUndefined();
+    }
   });
 });

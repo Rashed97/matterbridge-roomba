@@ -22,6 +22,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An unreachable robot was shown as cleaning.** Starting a clean always
   reported success, so an offline robot could show as cleaning for days. The
   command now fails with the reason and the mode doesn't change.
+- **Rooms stuck on "Preparing"** in Apple Home for cleans started from the
+  iRobot app or its schedule. The plugin now shows that clean's rooms, also
+  when it (re)starts mid-clean. Whole-home cleans don't report rooms.
 - **The clean mode shown after a restart wasn't applied** until someone picked
   one again, so the robot used whatever settings it last had. Reported by
   @Calyra in [#3](https://github.com/Rashed97/matterbridge-roomba/issues/3).

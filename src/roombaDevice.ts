@@ -184,6 +184,9 @@ interface CleanModeCapabilities {
   carpetBoost: boolean;
 }
 
+/** How close a start command must be to a mission to belong to it. */
+const EXTERNAL_START_WINDOW_MS = 2 * 60_000;
+
 const QUICK_MODE: RvcCleanMode.ModeOption = {
   label: 'Quick',
   mode: CLEAN_MODE_QUICK,
@@ -1495,6 +1498,49 @@ export class RoombaDevice {
   }
 
   /**
+   * Show the rooms of a clean started elsewhere. The robot repeats the start
+   * command, rooms included, in `lastCommand`, which can arrive just before or
+   * after the mission itself. A whole-home clean has no room list, so there is
+   * nothing to show for it.
+   */
+  private adoptExternalRooms(): void {
+    const waitedMs = Date.now() - (this.awaitingRoomsSince ?? 0);
+    const command = this.connection.getLastCommand();
+    const startedAt = (command?.time ?? 0) * 1000;
+    // An old command belongs to an earlier clean, unless this clean was already
+    // under way when we connected.
+    const current = command?.command === 'start' && (this.joinedMidMission || Math.abs(Date.now() - startedAt) < EXTERNAL_START_WINDOW_MS);
+    if (!current || !command.regions?.length || command.select_all) {
+      if (waitedMs > EXTERNAL_START_WINDOW_MS || this.joinedMidMission) this.awaitingRoomsSince = undefined;
+      return;
+    }
+    this.awaitingRoomsSince = undefined;
+    const areas = new Set<number>();
+    for (const region of command.regions) {
+      const room = this.findRoom(region.region_id, region.type, command.pmap_id);
+      if (room) areas.add(room.areaId);
+    }
+    if (areas.size === 0) return;
+    this.selectedAreas = [...areas];
+    this.log.info(`Showing the rooms of this clean: [${this.selectedAreas.join(', ')}] (started by ${command.initiator})`);
+    this.device.setAttribute('serviceArea', 'selectedAreas', this.selectedAreas, this.log);
+    this.missionStartMs = this.joinedMidMission ? startedAt : Date.now();
+    this.missionStartSqft = this.joinedMidMission ? 0 : this.connection.getStatus().missionSqft;
+    this.missionMaxIndex = 0;
+    this.setCurrentArea(this.selectedAreas[0]);
+    this.initMissionProgress(this.selectedAreas);
+  }
+
+  /** Rooms and zones are numbered separately, and ids repeat across floors. */
+  private findRoom(regionId: string, type: string | undefined, pmapId: string | undefined): RoombaRoomConfig | undefined {
+    return this.rooms.find((r) => {
+      if (r.regionId !== regionId || (r.regionType ?? 'rid') !== (type ?? 'rid')) return false;
+      const roomPmap = this.maps.length > 0 ? (this.maps.find((m) => m.mapId === r.mapId) ?? this.maps[0]).pmapId : this.pmapId;
+      return !pmapId || !roomPmap || roomPmap === pmapId;
+    });
+  }
+
+  /**
    * Write the ServiceArea.currentArea attribute. Guarded against errors because
    * some controllers don't include the attribute on all feature sets.
    */
@@ -1620,6 +1666,11 @@ export class RoombaDevice {
   private endRequested = false;
   /** Seen driving home since that request (it keeps running briefly at first). */
   private headedHome = false;
+  /** Set while a clean started elsewhere may still tell us its rooms. */
+  private awaitingRoomsSince: number | undefined;
+  /** The robot was already cleaning in the first state we saw. */
+  private joinedMidMission = false;
+  private seenState = false;
   /** True when the current mission was dispatched by this plugin (startCleaning). */
   private missionStartedByUs = false;
   /** Last updateMatterState failure, so a persistent failure logs once at warn, not every 2s. */
@@ -1757,13 +1808,15 @@ export class RoombaDevice {
       // begins and only reset at mission end.
       if (!this.missionActive && isActive) {
         this.missionActive = true;
+        this.joinedMidMission = !this.seenState;
         this.missionStartTs = Date.now();
         this.missionLastError = 0;
         if (!this.missionStartedByUs) {
-          // Started from the robot's button or the iRobot app: whatever room
-          // selection / progress we were showing belongs to a previous Matter-
-          // initiated mission and would be plain wrong for this one.
-          this.log.info('Mission started outside Matter (button / iRobot app); clearing stale per-area progress');
+          // Started from the robot's button, the iRobot app or its schedule:
+          // whatever room selection / progress we were showing belongs to a
+          // previous mission. Clear it, then look for this mission's rooms.
+          this.log.info('Mission started outside Matter (button / iRobot app / schedule)');
+          this.awaitingRoomsSince = Date.now();
           this.missionProgress = [];
           this.flushProgress();
           this.setCurrentArea(null);
@@ -1771,6 +1824,8 @@ export class RoombaDevice {
           this.missionStartSqft = undefined;
         }
       }
+      if (this.awaitingRoomsSince !== undefined && isActive) this.adoptExternalRooms();
+      this.seenState = true;
       if (this.missionActive && status.errorCode !== 0) {
         // Latch any error we see during the mission — the final state might
         // clear errorCode to 0 before we emit the completion event, but users
@@ -1815,6 +1870,7 @@ export class RoombaDevice {
           this.missionStartedByUs = false;
           this.stopOnceDocked = false;
           this.endRequested = false;
+          this.awaitingRoomsSince = undefined;
         }
 
         if (this.lastPushed.currentArea !== null) {
@@ -1834,7 +1890,7 @@ export class RoombaDevice {
           this.log.info('Mission ended; applying the room list that changed during it');
           void this.applyRoomConfig(pending);
         }
-      } else if (status.running && this.selectedAreas.length > 1) {
+      } else if (status.running && this.selectedAreas.length > 1 && this.missionProgress.length > 0) {
         // During an active multi-room mission, advance `currentArea` on each state
         // update so Apple Home's UI progresses from room to room instead of being
         // stuck on the first one. Driven by the robot's cumulative sqft cleaned
