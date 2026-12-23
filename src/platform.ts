@@ -12,7 +12,7 @@ import { RoombaConnection, type DiscoveredMap, type RoombaDeviceConfig } from '.
 import { RoombaDevice } from './roombaDevice.js';
 import { getRoombaCloudCredentials, RoombaCloudClient, RoombaCloudError } from './roombaCloud.js';
 import { canonicalAreaType } from './serviceAreaBuilder.js';
-import { mergeCloudMaps, mergeLocalCaptures, type DeviceRoomConfig, type RoomSyncResult } from './roomSync.js';
+import { mergeCloudMaps, mergeLocalCaptures, type CloudMap, type DeviceRoomConfig, type RoomSyncResult } from './roomSync.js';
 import type { RoombaStatus } from './roombaConnection.js';
 import { discoverRoombas, type DiscoveredRobot } from './discovery.js';
 import { withTimeout } from './utils.js';
@@ -79,6 +79,8 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
   private cloudClientKey?: string;
   /** Last automatic cloud room sync per robot, for rate limiting. */
   private lastCloudSync: Map<string, number> = new Map();
+  /** Maps last read from the cloud, for room time estimates. */
+  private cloudMaps: Map<string, CloudMap[]> = new Map();
   private cloudSyncInFlight: Set<string> = new Set();
   /** Map version each robot last reported per pmap, to spot map edits. */
   private robotMapVersions: Map<string, string> = new Map();
@@ -389,6 +391,8 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
         );
       }
     }
+    this.cloudMaps.set(target.blid, cloudMaps);
+    this.roombaDevices.get(target.blid)?.setRoomEstimates(cloudMaps);
     const result = mergeCloudMaps(target, cloudMaps);
     if (result.skippedMaps.length > 0) {
       this.log.info(
@@ -655,6 +659,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       deviceConfig.useExtendedBasicInformation ?? false,
     );
     this.roombaDevices.set(blid, roombaDevice);
+    roombaDevice.setRoomEstimates(this.cloudMaps.get(blid) ?? []);
     this.appliedRoomSignature.set(blid, this.roomSignature(deviceConfig));
     this.watchForMapChanges(blid, connection, roombaDevice);
     this.log.info(

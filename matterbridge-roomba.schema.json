@@ -152,18 +152,17 @@
             "default": false
           },
           "roomCleanSqft": {
-            "description": "Estimated square feet Roomba cleans per room during a multi-room mission. Used to advance which room shows as 'currently cleaning' in your Matter controller as the robot works through selected rooms. This is the primary signal because Roomba reports cumulative cleaned sqft and it pauses naturally during recharge/stuck events. Default 75.",
+            "description": "Square feet per room, for the few robots that report area cleaned but not when they move between rooms.",
             "type": "number",
             "default": 75,
             "minimum": 1,
             "maximum": 2000
           },
           "roomCleanDurationMinutes": {
-            "description": "Fallback estimated minutes per room, used only when Roomba doesn't emit sqft (rare on modern firmware). Default 10.",
+            "title": "Minutes per room",
+            "description": "Only for robots that don't report when they move between rooms. Leave empty to use iRobot's estimate for each room.",
             "type": "number",
-            "default": 10,
-            "minimum": 1,
-            "maximum": 120
+            "minimum": 1
           },
           "verboseState": {
             "description": "Dev-only: log raw MQTT state deltas (cleanMissionStatus, lastCommand, pose, bbmssn). Enable if troubleshooting per-room progress or other state-related issues.",

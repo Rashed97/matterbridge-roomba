@@ -542,6 +542,7 @@ interface PmapsRegionJson {
   id?: string | number;
   name?: string;
   region_type?: string;
+  time_estimates?: Array<{ unit?: string; estimate?: number; params?: { twoPass?: boolean } }>;
 }
 interface PmapsEntryJson {
   pmap_id?: string;
@@ -562,7 +563,12 @@ interface PmapsEntryJson {
  */
 function toCloudRegion(r: PmapsRegionJson | undefined, kind: 'rid' | 'zid'): CloudRegion | null {
   if (r?.id === undefined || r.id === null || `${r.id}` === '') return null;
-  return { id: `${r.id}`, name: (r.name ?? '').trim(), kind, regionType: kind === 'rid' ? r.region_type : undefined };
+  const region: CloudRegion = { id: `${r.id}`, name: (r.name ?? '').trim(), kind, regionType: kind === 'rid' ? r.region_type : undefined };
+  for (const t of Array.isArray(r.time_estimates) ? r.time_estimates : []) {
+    if (t?.unit !== 'seconds' || !t.estimate || t.estimate <= 0) continue;
+    region.estimate = { ...region.estimate, [t.params?.twoPass ? 'twoPass' : 'onePass']: t.estimate };
+  }
+  return region;
 }
 
 function regionsOf(details: { regions?: PmapsRegionJson[]; zones?: PmapsRegionJson[] } | undefined): CloudRegion[] {
@@ -655,7 +661,7 @@ export async function fetchCloudMaps(session: RoombaCloudSession, blid: string):
     const latest = new Map(map.regions.map((r) => [key(r), r]));
     map.regions = saved.map((r) => {
       const l = latest.get(key(r));
-      return l ? { ...r, name: l.name || r.name, regionType: l.regionType ?? r.regionType } : r;
+      return l ? { ...r, name: l.name || r.name, regionType: l.regionType ?? r.regionType, estimate: l.estimate ?? r.estimate } : r;
     });
   }
   return maps;

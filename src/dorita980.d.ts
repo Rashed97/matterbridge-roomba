@@ -17,6 +17,8 @@ declare module 'dorita980' {
       mssnM: number;
       /** Cumulative square feet cleaned in the current mission. Pauses when the robot recharges. */
       sqft?: number;
+      /** What it is doing right now, as bits: 1 travelling, 2 vacuuming, 4 mopping, … */
+      operatingMode?: number;
       /** Mission start time, Unix epoch seconds. */
       mssnStrtTm?: number;
       initiator: string;
@@ -71,6 +73,8 @@ declare module 'dorita980' {
      * Values: "reusableDry", "reusableWet", "dispDry", "dispWet", "invalid", ...
      */
     detectedPad?: string;
+    /** Cleans every room twice. */
+    twoPass?: boolean;
     /** Braava: overlap between passes, in percent (67 standard, 85 deep, 25 extended). */
     rankOverlap?: number;
     padWetness?: {

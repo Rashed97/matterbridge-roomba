@@ -182,16 +182,17 @@ describe('cleans started outside Matter', () => {
   });
   const progress = () => (attributes.progress as Array<{ areaId: number; status: number }>).map((p) => [p.areaId, p.status]);
 
-  function start() {
+  function start(maps: object[] = []) {
     for (const k of Object.keys(attributes)) delete attributes[k];
     const device = new RoombaDevice(connection as never, log as never, 'SERIAL', rooms, true, 'PMAP', 'V1');
     device.markActive();
-    return (cycle: string): void => {
+    device.setRoomEstimates(maps as never);
+    return (cycle: string, over: object = {}): void => {
       const active = cycle !== 'none';
       connection.status = {
         running: active, charging: !active, docked: !active, docking: false, paused: false, stuck: false,
         missionInProgress: active, phase: active ? 'run' : 'charge', cycle, batteryLevel: 90, errorCode: 0, binFull: false,
-        tankLevel: 0, missionSqft: 0, missionElapsedMin: 0, avgMissionMin: 0,
+        tankLevel: 0, missionSqft: 0, missionElapsedMin: 0, avgMissionMin: 0, ...over,
       } as never;
       device.updateMatterState(connection.status as never);
     };
@@ -205,6 +206,25 @@ describe('cleans started outside Matter', () => {
     robot('clean');
     expect(attributes).toMatchObject({ currentArea: 3, selectedAreas: [3, 1, 0, 1727997955] });
     expect(progress()).toEqual(allRooms);
+  });
+
+  it('shows no current room while driving to the first one', () => {
+    const robot = start();
+    robot('none');
+    connection.lastCommand = command();
+    robot('clean', { operatingMode: 1 });
+    expect(attributes.currentArea).toBeNull();
+    expect(progress().every(([, status]) => status === Pending)).toBe(true);
+    robot('clean', { operatingMode: 2 });
+    expect(attributes.currentArea).toBe(3);
+    expect(progress()).toEqual(allRooms);
+  });
+
+  it('uses the time estimates from the iRobot cloud', () => {
+    const robot = start([{ pmapId: 'PMAP', regions: [{ id: '3', name: '', kind: 'rid', estimate: { onePass: 1200 } }] }]);
+    connection.lastCommand = command({ time: Math.floor(Date.now() / 1000) - 15 * 60 });
+    robot('clean');
+    expect(attributes.currentArea).toBe(3); // 15 min in, but this room takes 20
   });
 
   it('waits for a room list that arrives after the clean has started', () => {

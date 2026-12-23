@@ -447,6 +447,10 @@ export interface RoombaStatus {
   name: string;
   /** Cumulative square feet cleaned this mission (from cleanMissionStatus.sqft). */
   missionSqft: number;
+  /** `cleanMissionStatus.operatingMode`; bit 0 = travelling. Undefined if not reported. */
+  operatingMode?: number;
+  /** Set to clean every room twice. */
+  twoPass: boolean;
   /** Mission elapsed minutes (from cleanMissionStatus.mssnM). */
   missionElapsedMin: number;
   /** Historical average mission length in minutes (from bbmssn.aMssnM). 0 if unknown. */
@@ -743,7 +747,7 @@ export class RoombaConnection extends EventEmitter {
    */
   private logStateDelta(state: RobotState): void {
     if (state.cleanMissionStatus) {
-      const cms = state.cleanMissionStatus as typeof state.cleanMissionStatus & { sqft?: number; operatingMode?: number };
+      const cms = state.cleanMissionStatus as typeof state.cleanMissionStatus & { sqft?: number };
       const sig = `${cms.cycle}|${cms.phase}|${cms.operatingMode ?? ''}|${cms.mssnM}|${cms.sqft ?? ''}|${cms.error}|${cms.nMssn}|${cms.notReady}`;
       if (sig !== this.lastVerboseSignatures.mission) {
         this.lastVerboseSignatures.mission = sig;
@@ -937,6 +941,8 @@ export class RoombaConnection extends EventEmitter {
       cycle,
       name: s.name ?? this.config.name ?? `Roomba ${this.config.blid}`,
       missionSqft: s.cleanMissionStatus?.sqft ?? 0,
+      operatingMode: s.cleanMissionStatus?.operatingMode,
+      twoPass: s.twoPass === true,
       missionElapsedMin: s.cleanMissionStatus?.mssnM ?? 0,
       avgMissionMin: s.bbmssn?.aMssnM ?? 0,
       installedTool: this.getInstalledTool(),

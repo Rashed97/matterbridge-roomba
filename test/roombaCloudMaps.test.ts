@@ -113,6 +113,12 @@ describe('parsePmaps', () => {
   });
 });
 
+it('reads time estimates per room', () => {
+  const est = (estimate: number, twoPass: boolean) => ({ unit: 'seconds', estimate, params: { noAutoPasses: true, twoPass } });
+  const [map] = parsePmaps([{ pmap_id: 'P', active_pmapv_details: { regions: [{ id: '3', name: 'Lounge', time_estimates: [est(3128, true), est(1564, false)] }] } }]);
+  expect(map.regions[0].estimate).toEqual({ onePass: 1564, twoPass: 3128 });
+});
+
 describe('RoombaCloudClient', () => {
   it('logs in once, then signs the pmaps request with the session credentials', async () => {
     stubLogin();

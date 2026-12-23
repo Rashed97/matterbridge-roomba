@@ -15,7 +15,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   responding, no power. Matter has no standard errors for these, so they are
   manufacturer-specific errors with a text label. They are raised only when
   no clean is running, because Matter requires the Error state with any error.
-- `verboseState` logs the dock's status.
+- **Room tracking that follows the robot.** The current room now changes when
+  the robot drives to the next one, using the travelling/cleaning signal it
+  reports locally, instead of every 10 minutes. Trips to the dock, pauses and
+  repositioning within a room don't count. While it drives, no room is shown
+  as current. Robots without the signal use iRobot's time estimate for each
+  room.
+- `verboseState` logs the dock's status and whether the robot is travelling.
 
 ### Fixed
 

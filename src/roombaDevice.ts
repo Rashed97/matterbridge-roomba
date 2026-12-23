@@ -14,6 +14,8 @@ import type { AnsiLogger } from 'matterbridge/logger';
 import type { RoombaConnection, RoombaInfo, RoombaStatus, RoombaRoomConfig, RoombaMapConfig } from './roombaConnection.js';
 import { buildSupportedAreas, buildSupportedMaps, isRoomEnabled } from './serviceAreaBuilder.js';
 import type { RoombaFamily } from './roombaConnection.js';
+import { RoomTracker, type RoomPosition } from './roomTracker.js';
+import type { CloudMap } from './roomSync.js';
 
 /** Room/map fields of a device config, as produced by cloud room sync. */
 export interface RoomConfigUpdate {
@@ -184,6 +186,9 @@ interface CleanModeCapabilities {
   carpetBoost: boolean;
 }
 
+/** Time per room when nothing better is known. */
+const DEFAULT_ROOM_MS = 10 * 60_000;
+
 /** How close a start command must be to a mission to belong to it. */
 const EXTERNAL_START_WINDOW_MS = 2 * 60_000;
 
@@ -331,20 +336,17 @@ export class RoombaDevice {
   private userPmapvId: string | undefined;
   /** Room config that arrived mid-mission; applied once the mission ends. */
   private pendingRoomConfig: RoomConfigUpdate | undefined;
-  private readonly roomCleanDurationMs: number;
+  /** Fixed time per room, when the user set one. */
+  private readonly roomCleanDurationMs: number | undefined;
   private readonly roomCleanSqft: number;
   /** Matter areaIds currently selected by the controller (from `selectAreas`). */
   private selectedAreas: number[] = [];
-  /** Wall-clock time the current multi-room mission started; fallback advance signal. */
-  private missionStartMs: number | undefined;
-  /** Sqft cleaned at mission start; used for sqft-delta based advance (primary signal). */
-  private missionStartSqft: number | undefined;
-  /**
-   * Highest selectedAreas index we've reached this mission. Skip commands advance
-   * us decisively (e.g. room 1 → room 2); the time-based fallback must never drag
-   * us back to a room we've already left. This ratchet enforces monotonic progress.
-   */
-  private missionMaxIndex = 0;
+  /** Follows the current clean through its rooms; unset when they aren't known. */
+  private roomTracker: RoomTracker | undefined;
+  /** Sqft cleaned when tracking started, for robots that report it. */
+  private missionStartSqft = 0;
+  /** Seconds per room from the iRobot cloud, by `pmap|kind|regionId`. */
+  private roomEstimates = new Map<string, { onePass?: number; twoPass?: number }>();
 
   private readonly family: RoombaFamily;
   private readonly iosAllRoomsWorkaround: boolean;
@@ -384,7 +386,7 @@ export class RoombaDevice {
     this.maps = maps ?? [];
     this.pmapId = pmapId;
     this.userPmapvId = userPmapvId;
-    this.roomCleanDurationMs = Math.max(1, roomCleanDurationMinutes ?? 10) * 60_000;
+    this.roomCleanDurationMs = roomCleanDurationMinutes ? Math.max(1, roomCleanDurationMinutes) * 60_000 : undefined;
     this.roomCleanSqft = Math.max(1, roomCleanSqft ?? 75);
     this.family = family;
     const supportedCleanModes = buildSupportedCleanModes(family, cleanCapabilities);
@@ -918,6 +920,12 @@ export class RoombaDevice {
         }
       } catch (err) {
         this.missionStartedByUs = this.missionActive && this.missionStartedByUs;
+        if (!this.missionActive && this.roomTracker) {
+          this.roomTracker = undefined;
+          this.missionProgress = [];
+          this.flushProgress();
+          this.setCurrentArea(null);
+        }
         this.log.warn(`Failed to change run mode: ${err}`);
         throw err; // RoombaRunModeServer turns this into a failure response.
       }
@@ -1305,64 +1313,70 @@ export class RoombaDevice {
       `Starting room-targeted clean on pmap ${missionPmapId} for ${regions.length} region(s): ` +
         `${regions.map((r) => r.region_id).join(', ')}`,
     );
-    // Snapshot the mission baseline. We cycle currentArea using sqft cleaned
-    // (preferred: pauses with the robot during recharge/stuck events) and fall
-    // back to wall-clock elapsed when sqft isn't increasing.
-    const startStatus = this.connection.getStatus();
-    this.missionStartMs = Date.now();
-    this.missionStartSqft = startStatus.missionSqft;
-    this.missionMaxIndex = 0;
-    this.setCurrentArea(this.selectedAreas[0]);
-    // Seed PROG: first area Operating, rest Pending. Flushed to Matter in
-    // one write so subscribers see the whole mission picture at mission start.
-    this.initMissionProgress(this.selectedAreas);
+    this.startRoomTracking();
     await this.connection.cleanRoom(missionPmapId, missionUserPmapvId, regions);
   }
 
-  /**
-   * While a multi-room mission is in progress, compute which area the robot is
-   * likely cleaning right now and update `currentArea`. Prefers `sqft` progress
-   * (Roomba's own cumulative-cleaned measure, pauses during recharge) over
-   * wall-clock elapsed time. Fallback kicks in for firmware that doesn't emit
-   * `sqft` or when sqft hasn't incremented yet.
-   */
-  private advanceCurrentAreaFromProgress(status: RoombaStatus): void {
-    if (this.selectedAreas.length <= 1) return;
-
-    const totalRooms = this.selectedAreas.length;
-    let indexRaw: number;
-    let signal: string;
-
-    const sqftDelta = Math.max(0, status.missionSqft - (this.missionStartSqft ?? 0));
-    if (sqftDelta > 0) {
-      // sqft-driven: advance every `roomCleanSqft` of cleaned area.
-      indexRaw = Math.floor(sqftDelta / this.roomCleanSqft);
-      signal = `sqft=${sqftDelta.toFixed(0)} (threshold ${this.roomCleanSqft}/room)`;
-    } else if (this.missionStartMs !== undefined) {
-      // Time-driven fallback.
-      const elapsedMs = Date.now() - this.missionStartMs;
-      indexRaw = Math.floor(elapsedMs / this.roomCleanDurationMs);
-      signal = `elapsed=${Math.round(elapsedMs / 60000)}min`;
-    } else {
-      return;
+  /** Time estimates for this robot's rooms, as read from the iRobot cloud. */
+  setRoomEstimates(maps: CloudMap[]): void {
+    for (const map of maps) {
+      for (const region of map.regions) {
+        if (region.estimate) this.roomEstimates.set(`${map.pmapId}|${region.kind}|${region.id}`, region.estimate);
+      }
     }
+  }
 
-    // Ratchet: never regress past the highest index we've reached this mission.
-    // Skip commands (handled separately) bump missionMaxIndex directly; the
-    // time-based estimate below it is just a safety net that catches up if no
-    // skip was issued.
-    const index = Math.min(Math.max(indexRaw, this.missionMaxIndex), totalRooms - 1);
-    if (index > this.missionMaxIndex) this.missionMaxIndex = index;
-    const targetArea = this.selectedAreas[index];
-    if (targetArea !== this.lastPushed.currentArea) {
-      this.log.info(
-        `Advancing currentArea to ${targetArea} (room ${index + 1}/${totalRooms}, ${signal})`,
-      );
-      this.setCurrentArea(targetArea);
-      // PROG: flip rooms before `targetArea` to Completed, `targetArea` to
-      // Operating. Preserves any Skipped markers the app-skip handler set.
-      this.advanceProgressTo(targetArea);
+  /** Start following the robot through `selectedAreas`, in order. */
+  private startRoomTracking(opts: { elapsedMs?: number; twoPass?: boolean } = {}): void {
+    const status = this.connection.getStatus();
+    const twoPass = opts.twoPass ?? status.twoPass;
+    const estimates = this.selectedAreas.map((areaId) => {
+      if (this.roomCleanDurationMs !== undefined) return undefined;
+      const room = this.rooms.find((r) => r.areaId === areaId);
+      const e = room && this.roomEstimates.get(`${this.pmapOf(room)}|${room.regionType ?? 'rid'}|${room.regionId}`);
+      const seconds = twoPass ? (e?.twoPass ?? (e?.onePass ?? 0) * 2) : e?.onePass;
+      return seconds ? seconds * 1000 : undefined;
+    });
+    this.roomTracker = new RoomTracker(
+      estimates.map((ms) => ms ?? this.roomCleanDurationMs ?? DEFAULT_ROOM_MS),
+      estimates.map((ms) => ms !== undefined),
+      opts.elapsedMs,
+    );
+    this.missionStartSqft = opts.elapsedMs ? 0 : status.missionSqft;
+    this.missionProgress = this.selectedAreas.map((areaId) => ({ areaId, status: ServiceArea.OperationalStatus.Pending }));
+    // Robots that report travel are on their way to the first room; for the
+    // others, assume they are in it.
+    const driving = !opts.elapsedMs && status.operatingMode !== undefined;
+    this.showRoomPosition({ index: 0, driving, reached: !driving }, true);
+  }
+
+  private trackRooms(status: RoombaStatus): void {
+    const tracker = this.roomTracker;
+    if (!tracker) return;
+    const sqft = status.missionSqft - this.missionStartSqft;
+    if (sqft > 0 && !tracker.followsMovement) {
+      tracker.byTime = false;
+      tracker.skipTo(Math.floor(sqft / this.roomCleanSqft));
     }
+    this.showRoomPosition(tracker.update({ nowMs: Date.now(), running: status.running, mode: status.operatingMode }));
+  }
+
+  /** Publish currentArea and per-room progress. Rooms the user skipped stay Skipped. */
+  private showRoomPosition({ index, driving, reached }: RoomPosition, force = false): void {
+    const Status = ServiceArea.OperationalStatus;
+    let changed = force;
+    this.missionProgress.forEach((entry, i) => {
+      if (entry.status === Status.Skipped) return;
+      const done = i < index || (i === index && driving && reached);
+      const status = done ? Status.Completed : i === index && !driving ? Status.Operating : Status.Pending;
+      if (entry.status !== status) {
+        entry.status = status;
+        changed = true;
+      }
+    });
+    // Null while driving: between rooms, no room is the current one.
+    this.setCurrentArea(driving ? null : (this.missionProgress[index]?.areaId ?? null));
+    if (changed) this.flushProgress();
   }
 
   /**
@@ -1401,18 +1415,6 @@ export class RoombaDevice {
   }
 
   /**
-   * Initialize the progress array when a mission starts. Every selected area
-   * gets `Pending` except the first, which is marked `Operating`.
-   */
-  private initMissionProgress(areaIds: readonly number[]): void {
-    this.missionProgress = areaIds.map((areaId, i) => ({
-      areaId,
-      status: i === 0 ? ServiceArea.OperationalStatus.Operating : ServiceArea.OperationalStatus.Pending,
-    }));
-    this.flushProgress();
-  }
-
-  /**
    * Mark a specific area's progress state. Idempotent; no-op if the entry
    * already has the requested status.
    */
@@ -1422,39 +1424,6 @@ export class RoombaDevice {
     if (entry.status === status) return;
     entry.status = status;
     this.flushProgress();
-  }
-
-  /**
-   * Advance progress markers to reflect a `currentArea` transition:
-   *   - everything earlier in the selectedAreas list gets `Completed`
-   *     (Option A semantics — we trust the sqft heuristic that advanced us)
-   *   - the new current area gets `Operating`
-   *   - anything after stays whatever it already was (usually Pending)
-   */
-  private advanceProgressTo(areaId: number): void {
-    let changed = false;
-    const targetIdx = this.selectedAreas.indexOf(areaId);
-    if (targetIdx === -1) return;
-    for (let i = 0; i < this.missionProgress.length; i++) {
-      const entry = this.missionProgress[i];
-      const entryIdx = this.selectedAreas.indexOf(entry.areaId);
-      if (entryIdx === -1) continue;
-      let desired = entry.status;
-      if (entryIdx < targetIdx) {
-        // Only mark Completed if not already terminal — preserves Skipped
-        // states that the iRobot-app-skip handler may have set.
-        if (entry.status === ServiceArea.OperationalStatus.Pending || entry.status === ServiceArea.OperationalStatus.Operating) {
-          desired = ServiceArea.OperationalStatus.Completed;
-        }
-      } else if (entryIdx === targetIdx) {
-        desired = ServiceArea.OperationalStatus.Operating;
-      }
-      if (desired !== entry.status) {
-        entry.status = desired;
-        changed = true;
-      }
-    }
-    if (changed) this.flushProgress();
   }
 
   /**
@@ -1524,18 +1493,21 @@ export class RoombaDevice {
     this.selectedAreas = [...areas];
     this.log.info(`Showing the rooms of this clean: [${this.selectedAreas.join(', ')}] (started by ${command.initiator})`);
     this.device.setAttribute('serviceArea', 'selectedAreas', this.selectedAreas, this.log);
-    this.missionStartMs = this.joinedMidMission ? startedAt : Date.now();
-    this.missionStartSqft = this.joinedMidMission ? 0 : this.connection.getStatus().missionSqft;
-    this.missionMaxIndex = 0;
-    this.setCurrentArea(this.selectedAreas[0]);
-    this.initMissionProgress(this.selectedAreas);
+    this.startRoomTracking({
+      elapsedMs: this.joinedMidMission ? Math.max(1, Date.now() - startedAt) : undefined,
+      twoPass: command.regions[0].params?.twoPass as boolean | undefined,
+    });
+  }
+
+  private pmapOf(room: RoombaRoomConfig): string | undefined {
+    return this.maps.length > 0 ? (this.maps.find((m) => m.mapId === room.mapId) ?? this.maps[0]).pmapId : this.pmapId;
   }
 
   /** Rooms and zones are numbered separately, and ids repeat across floors. */
   private findRoom(regionId: string, type: string | undefined, pmapId: string | undefined): RoombaRoomConfig | undefined {
     return this.rooms.find((r) => {
       if (r.regionId !== regionId || (r.regionType ?? 'rid') !== (type ?? 'rid')) return false;
-      const roomPmap = this.maps.length > 0 ? (this.maps.find((m) => m.mapId === r.mapId) ?? this.maps[0]).pmapId : this.pmapId;
+      const roomPmap = this.pmapOf(r);
       return !pmapId || !roomPmap || roomPmap === pmapId;
     });
   }
@@ -1580,28 +1552,13 @@ export class RoombaDevice {
   private handleRegionsSkipped(skippedRegionIds: string[]): void {
     if (this.selectedAreas.length <= 1) return;
     for (const regionId of skippedRegionIds) {
-      const room = this.rooms.find((r) => r.regionId === regionId);
+      const room = this.rooms.find((r) => r.regionId === regionId && this.selectedAreas.includes(r.areaId));
       if (!room) continue;
-      const skippedIdx = this.selectedAreas.indexOf(room.areaId);
-      if (skippedIdx === -1) continue;
-      // Advance to the next selected area after the skipped one (clamped).
-      const nextIdx = Math.min(skippedIdx + 1, this.selectedAreas.length - 1);
-      // Bump the mission-max ratchet BEFORE writing currentArea so the time-based
-      // advance on the same state-update cycle can't regress us back to the skipped
-      // room a millisecond later.
-      if (nextIdx > this.missionMaxIndex) this.missionMaxIndex = nextIdx;
-      const nextArea = this.selectedAreas[nextIdx];
-      // PROG: mark the skipped room explicitly before advancing to the next
-      // one — otherwise `advanceProgressTo(nextArea)` would overwrite it to
-      // Completed (the generic "we moved past this one" inference).
+      const next = Math.min(this.selectedAreas.indexOf(room.areaId) + 1, this.selectedAreas.length - 1);
+      this.log.info(`Region ${regionId} skipped; moving on to room ${next + 1}/${this.selectedAreas.length}`);
       this.setAreaProgress(room.areaId, ServiceArea.OperationalStatus.Skipped);
-      if (nextArea !== this.lastPushed.currentArea) {
-        this.log.info(
-          `Region ${regionId} skipped; advancing currentArea to ${nextArea} (room ${nextIdx + 1}/${this.selectedAreas.length})`,
-        );
-        this.setCurrentArea(nextArea);
-        this.advanceProgressTo(nextArea);
-      }
+      this.roomTracker?.skipTo(next);
+      this.trackRooms(this.connection.getStatus());
     }
   }
 
@@ -1820,8 +1777,7 @@ export class RoombaDevice {
           this.missionProgress = [];
           this.flushProgress();
           this.setCurrentArea(null);
-          this.missionStartMs = undefined;
-          this.missionStartSqft = undefined;
+        this.roomTracker = undefined;
         }
       }
       if (this.awaitingRoomsSince !== undefined && isActive) this.adoptExternalRooms();
@@ -1883,19 +1839,14 @@ export class RoombaDevice {
         // ticked" instead of "all rooms". Leaving the attribute alone means
         // the room picker keeps displaying the user's last selection between
         // runs, which is also slightly better UX.
-        this.missionStartMs = undefined;
-        this.missionStartSqft = undefined;
+        this.roomTracker = undefined;
         if (this.pendingRoomConfig) {
           const pending = this.pendingRoomConfig;
           this.log.info('Mission ended; applying the room list that changed during it');
           void this.applyRoomConfig(pending);
         }
-      } else if (status.running && this.selectedAreas.length > 1 && this.missionProgress.length > 0) {
-        // During an active multi-room mission, advance `currentArea` on each state
-        // update so Apple Home's UI progresses from room to room instead of being
-        // stuck on the first one. Driven by the robot's cumulative sqft cleaned
-        // (or elapsed time when sqft isn't emitted).
-        this.advanceCurrentAreaFromProgress(status);
+      } else if (isActive) {
+        this.trackRooms(status);
       }
       this.wasActive = isActive;
     } catch (err) {

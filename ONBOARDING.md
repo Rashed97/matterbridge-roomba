@@ -180,7 +180,7 @@ Fine — the plugin hashes non-numeric IDs into stable uint32 areaIds. The hash 
 With an iRobot account, flip **Refresh rooms from iRobot app now** — the map may have changed. Without one, re-capture the room — its `regionId` or the device's `pmapId` is probably missing. You'll see a warning at clean time: *"selectAreas referenced Matter areaId(s) [X] that have no regionId in config — falling back to whole-home clean."*
 
 **Multi-room clean shows the wrong "currently cleaning" room in Apple Home.**
-Roomba doesn't report per-region progress during a mission on j-series firmware — the plugin falls back to a sqft-based (and time-based) heuristic. Tune `roomCleanSqft` (default 75) if rooms flip too early or too late. Pressing **Skip** in the iRobot app advances `currentArea` instantly and correctly.
+Robots don't say which room they are in. The plugin follows the planned order and moves on when the robot drives to another place. Robots that don't report driving use iRobot's time estimate per room, or `roomCleanDurationMinutes` if you set it. Pressing **Skip** in the iRobot app moves on instantly.
 
 **Apple Home's "Send to Dock" loops the robot, or halts it in place.**
 Fixed in v1.7.3: the plugin pauses the mission, docks, and ends the mission once the robot is on the dock so it can't resume.

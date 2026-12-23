@@ -154,8 +154,8 @@ Either way, renaming a room, picking its **Room type** (the icon), or unticking 
 | `devices[].robotType` | `"auto"` | Override which clean modes are offered: `auto`, `vacuum`, `swappable`, `combo`, `mop` |
 | `devices[].refreshInterval` | `10` | Active polling interval in seconds |
 | `devices[].idleRefreshInterval` | `120` | Idle polling interval in seconds |
-| `devices[].roomCleanSqft` | `75` | Sqft threshold per room for `currentArea` auto-advance during multi-room cleans |
-| `devices[].roomCleanDurationMinutes` | `10` | Fallback per-room advance when sqft isn't emitted |
+| `devices[].roomCleanDurationMinutes` | automatic | Fixed minutes per room, for robots that don't report when they move between rooms. By default iRobot's estimate for each room is used, or 10 minutes without an iRobot account |
+| `devices[].roomCleanSqft` | `75` | Square feet per room, for the few robots that report area cleaned but not movement |
 | `devices[].discoverRooms` | `false` | Log each clean's region ids (capture itself is always on) |
 | `devices[].verboseState` | `false` | Dump MQTT state deltas for debugging |
 | `devices[].pmapId` / `.userPmapvId` | — | Single-map pmap reference (filled in automatically) |
@@ -174,11 +174,11 @@ Full JSON schema in [`matterbridge-roomba.schema.json`](./matterbridge-roomba.sc
 - **Robot keeps re-undocking, or halts in place, after "Send to Dock"** — fixed in v1.7.3: the plugin pauses, docks, and ends the mission once the robot is on the dock.
 - **Room-targeted cleans fall back to whole-home** — means `pmapId` / `userPmapvId` aren't set, or a `regionId` in config is missing. With an iRobot account use **Refresh rooms from iRobot app now**; without, re-capture the room.
 - **"The iRobot cloud returned no rooms for this robot"** — no labelled Smart Map yet, or a newer model whose maps the plugin can't read from the cloud yet. Room capture from cleans works on every model.
-- **Multi-room clean shows the wrong current room in Apple Home** — Roomba doesn't report per-region progress on j5+/j7+ firmware. The plugin advances `currentArea` via a sqft-based heuristic (fallback: wall-clock time). Tune with `roomCleanSqft`. Pressing Skip in the iRobot app advances instantly.
+- **Multi-room clean shows the wrong current room** — robots don't say which room they are in. The plugin follows the planned order and moves on when the robot drives to another place, so rooms that are very close together can be missed, and it is off if the robot changes the order. Robots that don't report driving (some Braavas) use time estimates instead. Whole-home cleans have no room list, so no room is shown.
 
 ## Known limitations
 
-- **No per-region progress report from the j-series firmware.** `cleanMissionStatus.sqft` and `mssnM` stay at 0 on j5+ during a mission. Without those, multi-room `currentArea` cycling relies on wall-clock time — imprecise when room sizes vary.
+- **The current room is worked out, not reported.** See Troubleshooting.
 - **SkipArea command not wired end-to-end.** The iRobot local MQTT protocol doesn't publicly document a "skip current room" command — neither dorita980, NickWaterton's Roomba980-Python, roombapy, nor openHAB's iRobot binding ship one, and we're not going to guess at a wire format that might confuse the firmware. Separately, matterbridge's ServiceArea cluster server doesn't route the Matter `SkipArea` command to plugins yet either. Until someone captures the wire format from the iRobot app (mitmproxy/Wireshark) or matterbridge adds a routing hook, SkipArea-from-controller will return `InvalidInMode`. Skip-from-iRobot-app *is* detected and flows through to Matter's `currentArea` + `Progress[]` (Skipped status) correctly.
 - **"Matter Accessory" during pairing.** All open-source Matter devices use the CSA test VendorID `0xfff1`, which Apple Home doesn't map to a brand. After pairing, the accessory details correctly show `iRobot` as manufacturer.
 - **iOS Home's room picker briefly shows "1 Room" after picking "All Rooms"** — then resolves to "All Rooms" after the subscription update lands (a few seconds). This is an iOS Home UI quirk; Apple sends `selectAreas([])` to mean "unconstrained", and the plugin mirrors the full area list back so the summary renders correctly, but iOS's local picker state lags the subscription briefly. macOS Home handles the empty-list semantic correctly without any lag.

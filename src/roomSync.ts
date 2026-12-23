@@ -19,6 +19,8 @@ export interface CloudRegion {
   kind: 'rid' | 'zid';
   /** iRobot room type, e.g. `kitchen`, `dining_room`. Rooms only. */
   regionType?: string;
+  /** iRobot's estimate of the time to clean it, in seconds. */
+  estimate?: { onePass?: number; twoPass?: number };
 }
 
 export interface CloudMap {
