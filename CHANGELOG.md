@@ -21,6 +21,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repositioning within a room don't count. While it drives, no room is shown
   as current. Robots without the signal use iRobot's time estimate for each
   room.
+- **Choose what the clean modes do**: `vacuumPasses` for Vacuum mode, and
+  `mopWetness` / `deepMopWetness` for Braava mops. Matter has no controls for
+  these, so they are plugin settings; apps just pick the mode. Suggested by
+  @Calyra in [#3](https://github.com/Rashed97/matterbridge-roomba/issues/3).
 - `verboseState` logs the dock's status and whether the robot is travelling.
 
 ### Fixed

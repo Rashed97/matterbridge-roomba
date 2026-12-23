@@ -146,6 +146,74 @@
               }
             ]
           },
+          "vacuumPasses": {
+            "title": "Passes in Vacuum mode",
+            "description": "How often Vacuum mode goes over each area. Quick, Max Power and Deep Clean keep their own. Applies from the next clean, no restart.",
+            "type": "string",
+            "default": "auto",
+            "oneOf": [
+              {
+                "const": "auto",
+                "title": "Robot decides"
+              },
+              {
+                "const": "one",
+                "title": "One pass"
+              },
+              {
+                "const": "two",
+                "title": "Two passes"
+              }
+            ]
+          },
+          "mopWetness": {
+            "title": "Pad wetness in Mop mode",
+            "description": "Braava only. How wet the pad gets in Mop mode. Applies from the next clean, no restart.",
+            "type": "string",
+            "default": "robot",
+            "oneOf": [
+              {
+                "const": "robot",
+                "title": "Leave the robot's setting"
+              },
+              {
+                "const": "light",
+                "title": "Light"
+              },
+              {
+                "const": "medium",
+                "title": "Medium"
+              },
+              {
+                "const": "heavy",
+                "title": "Heavy"
+              }
+            ]
+          },
+          "deepMopWetness": {
+            "title": "Pad wetness in Deep Mop mode",
+            "description": "Braava only. How wet the pad gets in Deep Mop mode. Applies from the next clean, no restart.",
+            "type": "string",
+            "default": "robot",
+            "oneOf": [
+              {
+                "const": "robot",
+                "title": "Leave the robot's setting"
+              },
+              {
+                "const": "light",
+                "title": "Light"
+              },
+              {
+                "const": "medium",
+                "title": "Medium"
+              },
+              {
+                "const": "heavy",
+                "title": "Heavy"
+              }
+            ]
+          },
           "discoverRooms": {
             "description": "Log each mission's region ids as it happens (handy when naming captured rooms by hand). Not needed with cloud room sync.",
             "type": "boolean",

@@ -154,6 +154,8 @@ Either way, renaming a room, picking its **Room type** (the icon), or unticking 
 | `devices[].robotType` | `"auto"` | Override which clean modes are offered: `auto`, `vacuum`, `swappable`, `combo`, `mop` |
 | `devices[].refreshInterval` | `10` | Active polling interval in seconds |
 | `devices[].idleRefreshInterval` | `120` | Idle polling interval in seconds |
+| `devices[].vacuumPasses` | `"auto"` | Passes in Vacuum mode: `auto` (robot decides), `one`, `two` |
+| `devices[].mopWetness` / `.deepMopWetness` | `"robot"` | Braava pad wetness in Mop and Deep Mop mode: `robot` (leave its own setting), `light`, `medium`, `heavy` |
 | `devices[].roomCleanDurationMinutes` | automatic | Fixed minutes per room, for robots that don't report when they move between rooms. By default iRobot's estimate for each room is used, or 10 minutes without an iRobot account |
 | `devices[].roomCleanSqft` | `75` | Square feet per room, for the few robots that report area cleaned but not movement |
 | `devices[].discoverRooms` | `false` | Log each clean's region ids (capture itself is always on) |

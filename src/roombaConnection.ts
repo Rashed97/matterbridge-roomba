@@ -96,6 +96,9 @@ export interface RoombaMapConfig {
   cloudName?: string;
 }
 
+/** `robot` leaves the robot's own setting alone. */
+export type PadWetness = 'robot' | 'light' | 'medium' | 'heavy';
+
 export interface RoombaDeviceConfig {
   name?: string;
   blid: string;
@@ -173,6 +176,12 @@ export interface RoombaDeviceConfig {
    * clean modes offered. Default `auto`.
    */
   robotType?: 'auto' | 'vacuum' | 'swappable' | 'combo' | 'mop';
+  /** How often Vacuum mode goes over each area. Default `auto`: the robot decides. */
+  vacuumPasses?: 'auto' | 'one' | 'two';
+  /** Braava pad wetness in Mop mode. Default `robot`: leave the robot's own setting. */
+  mopWetness?: PadWetness;
+  /** Braava pad wetness in Deep Mop mode. Default `robot`. */
+  deepMopWetness?: PadWetness;
   /**
    * Populate `NetworkCommissioning` cluster + `GeneralDiagnostics.NetworkInterfaces`
    * on the Matter root node with the VACUUM'S own Wi-Fi info (SSID, MAC, Type=WiFi)
@@ -464,12 +473,17 @@ const DOCK_PHASES = new Set(['evac', 'padWash', 'padDry', 'refill']);
 /** `cycle` values that aren't cleaning missions: nothing, a dock job, or just driving home. */
 const DOCK_CYCLES = new Set(['none', 'evac', 'dock', 'padWash', 'padDry', 'refill']);
 
+/** Braava `padWetness` values, as set by the iRobot app. */
+const PAD_WETNESS_LEVELS = { light: 1, medium: 2, heavy: 3 } as const;
+
 /** Braava `rankOverlap` values; same ones Home Assistant's roomba integration uses. */
 const MOP_OVERLAP_STANDARD = 67;
 const MOP_OVERLAP_DEEP = 85;
 
 export class RoombaConnection extends EventEmitter {
   private overlapBeforeDeep: number | undefined;
+  /** The robot's own pad wetness, while a clean mode has it set to something else. */
+  private wetnessBeforeOurs: RobotState['padWetness'];
   private robot: Local | null = null;
   private cipherIndex = 0;
   private connected = false;
@@ -1058,38 +1072,63 @@ export class RoombaConnection extends EventEmitter {
    */
   async applyCleaningPreset(
     preset: 'auto' | 'quick' | 'max' | 'deep',
+    vacuumPasses: 'auto' | 'one' | 'two' = 'auto',
   ): Promise<void> {
     if (!this.robot) throw new Error('Not connected');
     switch (preset) {
       case 'auto':
         await this.robot.setCarpetBoostAuto();
-        await this.robot.setCleaningPassesAuto();
+        if (vacuumPasses === 'two') await this.robot.setCleaningPassesTwo();
+        else if (vacuumPasses === 'one') await this.robot.setCleaningPassesOne();
+        else await this.robot.setCleaningPassesAuto();
+        this.latestState.twoPass = vacuumPasses === 'two';
         return;
       case 'quick':
         // Eco carpet boost + single pass = fast, quiet, light clean.
         await this.robot.setCarpetBoostEco();
         await this.robot.setCleaningPassesOne();
+        this.latestState.twoPass = false;
         return;
       case 'max':
         // Performance boost + auto passes = high suction, smart pass count.
         await this.robot.setCarpetBoostPerformance();
         await this.robot.setCleaningPassesAuto();
+        this.latestState.twoPass = false;
         return;
       case 'deep':
         // Performance boost + two passes = thorough double-cover.
         await this.robot.setCarpetBoostPerformance();
         await this.robot.setCleaningPassesTwo();
+        this.latestState.twoPass = true;
         return;
     }
+  }
+
+  private async applyPadWetness(wetness: PadWetness): Promise<void> {
+    const current = this.latestState.padWetness;
+    let wanted = this.wetnessBeforeOurs;
+    if (wetness === 'robot') {
+      if (!wanted) return;
+      this.wetnessBeforeOurs = undefined;
+    } else {
+      const level = PAD_WETNESS_LEVELS[wetness];
+      wanted = { disposable: level, reusable: level };
+      this.wetnessBeforeOurs ??= current;
+    }
+    if (current?.disposable === wanted?.disposable && current?.reusable === wanted?.reusable) return;
+    await this.robot!.setPreferences({ padWetness: wanted });
+    this.latestState.padWetness = wanted;
   }
 
   /**
    * Braava mopping thoroughness, via `rankOverlap` (how much neighbouring
    * passes overlap: 67 = the app's Standard, 85 = Deep). Switching back from
-   * Deep restores whatever the user had before.
+   * Deep restores whatever the user had before. The same goes for pad wetness
+   * when only one of the two modes sets it.
    */
-  async applyMopPreset(preset: 'standard' | 'deep'): Promise<void> {
+  async applyMopPreset(preset: 'standard' | 'deep', wetness: PadWetness = 'robot'): Promise<void> {
     if (!this.robot) throw new Error('Not connected');
+    await this.applyPadWetness(wetness);
     const current = this.latestState.rankOverlap;
     if (preset === 'deep') {
       if (current === MOP_OVERLAP_DEEP) return;

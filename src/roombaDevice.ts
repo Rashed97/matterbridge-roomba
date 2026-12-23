@@ -13,7 +13,7 @@ import { ModeBase, RvcRunMode, RvcCleanMode, RvcOperationalState, ServiceArea } 
 import type { AnsiLogger } from 'matterbridge/logger';
 import type { RoombaConnection, RoombaInfo, RoombaStatus, RoombaRoomConfig, RoombaMapConfig } from './roombaConnection.js';
 import { buildSupportedAreas, buildSupportedMaps, isRoomEnabled } from './serviceAreaBuilder.js';
-import type { RoombaFamily } from './roombaConnection.js';
+import type { RoombaDeviceConfig, RoombaFamily } from './roombaConnection.js';
 import { RoomTracker, type RoomPosition } from './roomTracker.js';
 import type { CloudMap } from './roomSync.js';
 
@@ -186,6 +186,8 @@ interface CleanModeCapabilities {
   carpetBoost: boolean;
 }
 
+type CleanOptions = Pick<RoombaDeviceConfig, 'vacuumPasses' | 'mopWetness' | 'deepMopWetness'>;
+
 /** Time per room when nothing better is known. */
 const DEFAULT_ROOM_MS = 10 * 60_000;
 
@@ -341,6 +343,7 @@ export class RoombaDevice {
   private readonly roomCleanSqft: number;
   /** Matter areaIds currently selected by the controller (from `selectAreas`). */
   private selectedAreas: number[] = [];
+  private cleanOptions: CleanOptions = {};
   /** Follows the current clean through its rooms; unset when they aren't known. */
   private roomTracker: RoomTracker | undefined;
   /** Sqft cleaned when tracking started, for robots that report it. */
@@ -1217,7 +1220,9 @@ export class RoombaDevice {
       // persistently, so the subsequent `clean()`/`cleanRoom()` picks them up.
       if (this.family === 'mop') {
         try {
-          await this.connection.applyMopPreset(cleanMode === CLEAN_MODE_DEEP_MOP ? 'deep' : 'standard');
+          const { mopWetness, deepMopWetness } = this.cleanOptions;
+          if (cleanMode === CLEAN_MODE_DEEP_MOP) await this.connection.applyMopPreset('deep', deepMopWetness);
+          else await this.connection.applyMopPreset('standard', mopWetness);
         } catch (err) {
           this.log.warn(`applyMopPreset failed: ${err} (continuing with the robot's current setting)`);
         }
@@ -1226,7 +1231,7 @@ export class RoombaDevice {
       if (preset) {
         try {
           this.log.info(`Applying cleaning preset "${preset}" for mode ${cleanMode}`);
-          await this.connection.applyCleaningPreset(preset);
+          await this.connection.applyCleaningPreset(preset, this.cleanOptions.vacuumPasses);
         } catch (err) {
           this.log.warn(`applyCleaningPreset(${preset}) failed: ${err} (continuing with previous preset)`);
         }
@@ -1315,6 +1320,11 @@ export class RoombaDevice {
     );
     this.startRoomTracking();
     await this.connection.cleanRoom(missionPmapId, missionUserPmapvId, regions);
+  }
+
+  /** What the clean modes do on this robot. Takes effect on the next clean. */
+  setCleanOptions(options: CleanOptions): void {
+    this.cleanOptions = options;
   }
 
   /** Time estimates for this robot's rooms, as read from the iRobot cloud. */

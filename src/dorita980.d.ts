@@ -73,12 +73,15 @@ declare module 'dorita980' {
      * Values: "reusableDry", "reusableWet", "dispDry", "dispWet", "invalid", ...
      */
     detectedPad?: string;
+    /** Off: the robot decides how often to go over an area. */
+    noAutoPasses?: boolean;
     /** Cleans every room twice. */
     twoPass?: boolean;
     /** Braava: overlap between passes, in percent (67 standard, 85 deep, 25 extended). */
     rankOverlap?: number;
+    /** Braava: how wet each kind of pad gets, 1 (light) to 3 (heavy). */
     padWetness?: {
-      disp?: number;
+      disposable?: number;
       reusable?: number;
     };
     /**

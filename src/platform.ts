@@ -521,6 +521,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
   private async applyRoomEditsLive(): Promise<void> {
     for (const entry of this.platformConfig.devices ?? []) {
       if (entry.blid && this.roombaDevices.has(entry.blid)) {
+        this.roombaDevices.get(entry.blid)?.setCleanOptions(entry);
         await this.applyRoomsLive(entry.blid, entry, 'config edit');
       }
     }
@@ -660,6 +661,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     );
     this.roombaDevices.set(blid, roombaDevice);
     roombaDevice.setRoomEstimates(this.cloudMaps.get(blid) ?? []);
+    roombaDevice.setCleanOptions(deviceConfig);
     this.appliedRoomSignature.set(blid, this.roomSignature(deviceConfig));
     this.watchForMapChanges(blid, connection, roombaDevice);
     this.log.info(
