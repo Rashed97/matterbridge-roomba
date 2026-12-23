@@ -19,6 +19,8 @@ export const DockError = {
   CannotCommunicate: 0x84,
   /** The robot's own error 36: its bin was still full after emptying. */
   BinNotEmptied: 0x85,
+  /** The robot's own error 104: on the dock, but no current. */
+  NoPower: 0x86,
   Other: 0x8f,
 } as const;
 

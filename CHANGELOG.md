@@ -12,7 +12,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the water tank are reported as Matter's `EmptyingDustBin`, `CleaningMop`
   and `FillingWaterTank` states.
 - **Dock alerts**: bag missing, bag full, clogged, not sealing, not
-  responding. Matter has no standard errors for these, so they are
+  responding, no power. Matter has no standard errors for these, so they are
   manufacturer-specific errors with a text label. They are raised only when
   no clean is running, because Matter requires the Error state with any error.
 - `verboseState` logs the dock's status.

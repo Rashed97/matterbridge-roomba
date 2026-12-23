@@ -115,6 +115,7 @@ While docked, the robot reports what the dock is doing: emptying the dust bin, w
 | Dock not sealing | 352 |
 | Dock bag full | 353 |
 | Dock not responding | 360 |
+| No power from dock | robot error 104 |
 | Dock needs attention | any other 350–399, except 355 |
 
 Matter has no standard error for these, so they use its manufacturer-specific range with a text label. Whether that text is shown depends on the app. iRobot doesn't document the codes; the meanings come from other open-source projects.

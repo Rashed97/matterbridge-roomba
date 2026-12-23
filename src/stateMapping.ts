@@ -221,6 +221,13 @@ function mapErrorCode(
         errorStateDetails: 'Clear the bin and the suction ports (code 36)',
       };
 
+    case 104: // On the dock but getting no current: dock unplugged, or dirty contacts
+      return {
+        errorStateId: DockError.NoPower,
+        errorStateLabel: 'No power from dock',
+        errorStateDetails: 'Check the dock plug and the contacts (code 104)',
+      };
+
     // Battery / docking
     case 14: // Battery too low
     case 46: // Low battery near dock

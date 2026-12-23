@@ -96,6 +96,12 @@ describe('bin full', () => {
   });
 });
 
+it('reports a dock without power (j8, 2026-12-22)', () => {
+  const s = status('none', 'chargingerror', { dock: { known: false, state: 300 } }, 104);
+  expect(statusToError(s)).toMatchObject({ errorStateId: DockError.NoPower, errorStateLabel: 'No power from dock' });
+  expect(statusToOperationalState(s)).toBe(OS.Error);
+});
+
 it('maps robot errors 36 and 43', () => {
   expect(statusToError(status('none', 'charge', {}, 36)).errorStateId).toBe(DockError.BinNotEmptied);
   expect(statusToError(status('clean', 'stuck', {}, 43)).errorStateId).toBe(ES.Stuck);
