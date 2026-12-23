@@ -95,6 +95,32 @@ describe.skipIf(!supported)('registers on a real Matter node', () => {
     });
   }, 20_000);
 
+  it('applies the clean mode the controller shows, even if nobody picked it since startup (#3)', async () => {
+    await onNode('initial-mode', 'vacuum', true, async (roomba: { device: Node }, connection) => {
+      const presets: string[] = [];
+      Object.assign(connection, { applyCleaningPreset: async (p: string) => void presets.push(p), clean: async () => {} });
+      expect(roomba.device.stateOf('rvcCleanMode')).toMatchObject({ currentMode: 1 });
+      await roomba.device.commandsOf('rvcRunMode').changeToMode({ newMode: 2 });
+      expect(presets).toEqual(['auto']);
+    });
+  }, 20_000);
+
+  it('still cleans after a restart when the default mode does not fit the fitted tool', async () => {
+    await onNode('mop-fitted', 'swappable', true, async (roomba: { device: Node }, connection) => {
+      const calls: string[] = [];
+      connection.status = { running: false, paused: false, installedTool: { binInstalled: false, mopInstalled: true } };
+      Object.assign(connection, { applyCleaningPreset: async (p: string) => void calls.push(p), clean: async () => void calls.push('clean') });
+      expect(await roomba.device.commandsOf('rvcRunMode').changeToMode({ newMode: 2 })).toMatchObject({ status: 0 });
+      expect(calls).toEqual(['clean']);
+    });
+    await onNode('mop-fitted-picked', 'swappable', true, async (roomba: { device: Node }, connection) => {
+      connection.status = { running: false, paused: false, installedTool: { binInstalled: false, mopInstalled: true } };
+      await roomba.device.commandsOf('rvcCleanMode').changeToMode({ newMode: 6 });
+      const response = await roomba.device.commandsOf('rvcRunMode').changeToMode({ newMode: 2 });
+      expect(response).toMatchObject({ status: 2, statusText: expect.stringContaining('dust bin') });
+    });
+  }, 20_000);
+
   it("says a clean failed when the robot can't be reached, and stays Idle", async () => {
     await onNode('offline', 'vacuum', true, async (roomba: { device: Node }) => {
       const response = await roomba.device.commandsOf('rvcRunMode').changeToMode({ newMode: 2 });

@@ -22,6 +22,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An unreachable robot was shown as cleaning.** Starting a clean always
   reported success, so an offline robot could show as cleaning for days. The
   command now fails with the reason and the mode doesn't change.
+- **The clean mode shown after a restart wasn't applied** until someone picked
+  one again, so the robot used whatever settings it last had. Reported by
+  @Calyra in [#3](https://github.com/Rashed97/matterbridge-roomba/issues/3).
 - **False "dust bin full"** for a few seconds while a self-emptying dock
   empties the bin.
 - **Running and Error could contradict each other** when the bin filled up

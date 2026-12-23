@@ -1159,11 +1159,18 @@ export class RoombaDevice {
     // installed or Vacuum with the mop reservoir installed. Throw early so the
     // user sees a helpful message in the log and Matter's RvcOperationalState
     // stays in whatever state it was, rather than going Running on a no-op clean.
-    if (this.pendingCleanMode !== undefined) {
-      const denial = this.validateCleanMode(this.pendingCleanMode);
+    //
+    // Use the mode the controller shows. Nobody may have picked it since the
+    // plugin started, and it is still what the user expects to get. In that
+    // case don't refuse the clean over a tool mismatch, just skip the mode.
+    const picked = this.pendingCleanMode !== undefined;
+    const shown = (this.device.stateOf('rvcCleanMode') as { currentMode?: number }).currentMode;
+    const cleanMode = shown ?? this.pendingCleanMode;
+    if (cleanMode !== undefined && (picked || !this.validateCleanMode(cleanMode))) {
+      const denial = this.validateCleanMode(cleanMode);
       if (denial) {
         this.log.error(
-          `Cannot start clean: selected clean mode ${this.pendingCleanMode} is unavailable — ${denial.statusText}`,
+          `Cannot start clean: selected clean mode ${cleanMode} is unavailable — ${denial.statusText}`,
         );
         throw new Error(denial.statusText);
       }
@@ -1175,7 +1182,7 @@ export class RoombaDevice {
       // controller shows a meaningful reason and the robot never starts a
       // doomed mission. Roomba firmware itself will raise these eventually
       // mid-run but by then the user is confused.
-      const mopGuard = this.preRunMopGuard(this.pendingCleanMode);
+      const mopGuard = picked ? this.preRunMopGuard(cleanMode) : null;
       if (mopGuard) {
         this.log.error(
           `Cannot start mop/combo clean: ${mopGuard.statusText} (Matter errorStateId=${mopGuard.errorStateId})`,
@@ -1199,15 +1206,15 @@ export class RoombaDevice {
       // persistently, so the subsequent `clean()`/`cleanRoom()` picks them up.
       if (this.family === 'mop') {
         try {
-          await this.connection.applyMopPreset(this.pendingCleanMode === CLEAN_MODE_DEEP_MOP ? 'deep' : 'standard');
+          await this.connection.applyMopPreset(cleanMode === CLEAN_MODE_DEEP_MOP ? 'deep' : 'standard');
         } catch (err) {
           this.log.warn(`applyMopPreset failed: ${err} (continuing with the robot's current setting)`);
         }
       }
-      const preset = matterModeToPreset(this.pendingCleanMode);
+      const preset = matterModeToPreset(cleanMode);
       if (preset) {
         try {
-          this.log.info(`Applying cleaning preset "${preset}" for mode ${this.pendingCleanMode}`);
+          this.log.info(`Applying cleaning preset "${preset}" for mode ${cleanMode}`);
           await this.connection.applyCleaningPreset(preset);
         } catch (err) {
           this.log.warn(`applyCleaningPreset(${preset}) failed: ${err} (continuing with previous preset)`);

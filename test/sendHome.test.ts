@@ -15,6 +15,9 @@ vi.mock('matterbridge/devices', () => ({
     setAttribute(_cluster: string, name: string, value: unknown): void {
       attributes[name] = value;
     }
+    stateOf(): object {
+      return {};
+    }
     async triggerEvent(): Promise<void> {}
   },
   MatterbridgeRvcOperationalStateServer: {},
