@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { toAreaId, withTimeout } from '../src/utils.js';
+import { toAreaId, withTimeout, isPortOpen } from '../src/utils.js';
+import { createServer, type AddressInfo } from 'node:net';
 
 describe('toAreaId', () => {
   it('preserves small numeric region ids', () => {
@@ -57,5 +58,16 @@ describe('withTimeout', () => {
   it('propagates rejection from the inner promise', async () => {
     const err = new Error('boom');
     await expect(withTimeout(Promise.reject(err), 100, 'x')).rejects.toBe(err);
+  });
+});
+
+describe('isPortOpen', () => {
+  it('tells an open port from a closed one', async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    expect(await isPortOpen('127.0.0.1', port, 1000)).toBe(true);
+    await new Promise((resolve) => server.close(resolve));
+    expect(await isPortOpen('127.0.0.1', port, 1000)).toBe(false);
   });
 });

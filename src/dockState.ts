@@ -40,6 +40,22 @@ export function isOnDockState(code: number | undefined): boolean {
   return code !== undefined && code >= 301 && code <= 304;
 }
 
+const DOCK_CHECK_MS = 15 * 60_000;
+const DOCK_RECHECK_MS = 60_000;
+
+/**
+ * Whether to ask the dock how it is doing. It never reports on its own that a
+ * bag was taken out or put back (confirmed on a j8), and otherwise only
+ * notices when it next empties the robot. Asking doesn't run the dock's motor.
+ */
+export function shouldQueryDock(
+  status: { selfEmptying: boolean; charging: boolean; missionInProgress: boolean; dockState?: number },
+  sinceLastMs: number,
+): boolean {
+  if (!status.selfEmptying || !status.charging || status.missionInProgress) return false;
+  return sinceLastMs >= (dockErrorFor(status.dockState) ? DOCK_RECHECK_MS : DOCK_CHECK_MS);
+}
+
 /** The Matter error for a `dock.state` code, or undefined if it isn't a fault. */
 export function dockErrorFor(code: number | undefined): RvcOperationalState.ErrorStateStruct | undefined {
   // 355 is read as "bag almost full": a hint, not something that's wrong yet.

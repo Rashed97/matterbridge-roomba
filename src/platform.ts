@@ -15,7 +15,10 @@ import { canonicalAreaType } from './serviceAreaBuilder.js';
 import { mergeCloudMaps, mergeLocalCaptures, type CloudMap, type DeviceRoomConfig, type RoomSyncResult } from './roomSync.js';
 import type { RoombaStatus } from './roombaConnection.js';
 import { discoverRoombas, type DiscoveredRobot } from './discovery.js';
-import { withTimeout } from './utils.js';
+import { isPortOpen, withTimeout } from './utils.js';
+
+const ROBOT_PORT = 8883;
+const ONLINE_CHECK_MS = 60_000;
 
 const CLOUD_MAPS_TIMEOUT_MS = 20_000;
 /** Minimum gap between automatic cloud re-syncs for one robot. */
@@ -72,6 +75,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
   private readonly connections: Map<string, RoombaConnection> = new Map();
   private readonly roombaDevices: Map<string, RoombaDevice> = new Map();
   private reconnectTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  private onlineChecks: Map<string, ReturnType<typeof setInterval>> = new Map();
   private reconnectAttempts: Map<string, number> = new Map();
   private shuttingDown = false;
   /** Logged-in iRobot cloud client, when cloud credentials are configured. */
@@ -979,10 +983,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     this.shuttingDown = true;
 
     // Clear all reconnect timers
-    for (const timer of this.reconnectTimers.values()) {
-      clearTimeout(timer);
-    }
-    this.reconnectTimers.clear();
+    for (const blid of [...this.reconnectTimers.keys()]) this.clearReconnect(blid);
     this.reconnectAttempts.clear();
 
     // Disconnect all robots
@@ -1005,8 +1006,8 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     const delayMs = Math.min(30_000 * 2 ** (attempts - 1), 600_000);
     this.log.info(`Scheduling reconnect #${attempts} for Roomba ${blid} in ${Math.round(delayMs / 1000)}s`);
 
-    const timer = setTimeout(async () => {
-      this.reconnectTimers.delete(blid);
+    const attempt = async (): Promise<void> => {
+      this.clearReconnect(blid);
       if (this.shuttingDown) return;
       this.log.info(`Attempting to reconnect to Roomba ${blid}...`);
 
@@ -1032,9 +1033,38 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
           this.scheduleReconnect(blid, config);
         }
       }
-    }, delayMs);
+    };
+    this.reconnectTimers.set(blid, setTimeout(attempt, delayMs));
+    if (delayMs > ONLINE_CHECK_MS) this.reconnectWhenBack(blid, attempt);
+  }
 
-    this.reconnectTimers.set(blid, timer);
+  /**
+   * Between the slow retries, check every minute whether the robot has come
+   * back on the network and connect right away if so. Only a robot that was
+   * gone counts: one that is reachable but refuses us is busy with another
+   * connection, which it allows only one of, and is left to the slow retries.
+   */
+  private reconnectWhenBack(blid: string, attempt: () => Promise<void>): void {
+    const host = this.connections.get(blid)?.getAddress();
+    if (!host) return;
+    let wasGone = false;
+    const check = setInterval(async () => {
+      const online = await isPortOpen(host, ROBOT_PORT, 3_000);
+      if (this.onlineChecks.get(blid) !== check) return;
+      if (online && wasGone) {
+        this.log.info(`Roomba ${blid} is back on the network`);
+        await attempt();
+      }
+      wasGone = !online;
+    }, ONLINE_CHECK_MS);
+    this.onlineChecks.set(blid, check);
+  }
+
+  private clearReconnect(blid: string): void {
+    clearTimeout(this.reconnectTimers.get(blid));
+    this.reconnectTimers.delete(blid);
+    clearInterval(this.onlineChecks.get(blid));
+    this.onlineChecks.delete(blid);
   }
 }
 

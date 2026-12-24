@@ -16,6 +16,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the others have no standard equivalent, so they are manufacturer-specific
   errors with a text label. They are raised only when
   no clean is running, because Matter requires the Error state with any error.
+  The plugin asks the dock when it connects, after a clean, every 15 minutes
+  while idle and every minute while something is wrong, because the dock
+  doesn't say when its bag is removed or replaced.
+- **Faster reconnect.** A robot that comes back online is picked up within
+  about a minute instead of up to ten.
 - **Room tracking that follows the robot.** The current room now changes when
   the robot drives to the next one, using the travelling/cleaning signal it
   reports locally, instead of every 10 minutes. Trips to the dock, pauses and

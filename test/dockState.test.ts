@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RvcOperationalState } from 'matterbridge/matter/clusters';
 import { RoombaConnection } from '../src/roombaConnection.js';
-import { DockError, dockErrorFor } from '../src/dockState.js';
+import { DockError, dockErrorFor, shouldQueryDock } from '../src/dockState.js';
 import { statusToError, statusToOperationalState, statusToRunMode, RUN_MODE_CLEANING, RUN_MODE_IDLE } from '../src/stateMapping.js';
 
 const OS = RvcOperationalState.OperationalState;
@@ -117,4 +117,26 @@ it('Error state and error always agree, as Matter requires', () => {
             const s = status(cycle, phase, { ...dock(code), bin: { full: isFull } }, error);
             expect(statusToOperationalState(s) === OS.Error).toBe(statusToError(s).errorStateId !== ES.NoError);
           }
+});
+
+describe('asking the dock', () => {
+  const MIN = 60_000;
+  it('asks on connecting, then every 15 minutes, or every minute while something is wrong', () => {
+    const fine = status('none', 'charge', dock(301));
+    expect(shouldQueryDock(fine, Date.now())).toBe(true);
+    expect(shouldQueryDock(fine, 14 * MIN)).toBe(false);
+    expect(shouldQueryDock(fine, 15 * MIN)).toBe(true);
+    const noBag = status('none', 'charge', dock(350));
+    expect(shouldQueryDock(noBag, 59_000)).toBe(false);
+    expect(shouldQueryDock(noBag, MIN)).toBe(true);
+  });
+
+  it('never asks during a clean, off the dock, or a dock that does not empty the robot', () => {
+    for (const s of [
+      status('clean', 'run', dock(300)),
+      status('clean', 'charge', dock(301)),
+      status('none', 'stop', dock(300)),
+      status('none', 'charge', { dock: { known: true, state: 301 } }),
+    ]) expect(shouldQueryDock(s, Date.now())).toBe(false);
+  });
 });

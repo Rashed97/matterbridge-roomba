@@ -3,6 +3,8 @@
  * Keep this file free of `matterbridge/*` imports so vitest can run it directly.
  */
 
+import { connect } from 'node:net';
+
 /**
  * Convert a Roomba `region_id` string to a stable Matter `areaId` (uint32).
  *
@@ -49,5 +51,19 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): 
         reject(e);
       },
     );
+  });
+}
+
+/** Whether something accepts TCP connections at `host:port`. Sends nothing. */
+export function isPortOpen(host: string, port: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port });
+    const done = (open: boolean): void => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
   });
 }

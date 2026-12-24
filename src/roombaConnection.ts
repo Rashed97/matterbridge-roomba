@@ -2,6 +2,7 @@
  * Roomba connection manager using dorita980 for local MQTT communication.
  */
 
+import { shouldQueryDock } from './dockState.js';
 import { Local, type RobotState } from 'dorita980';
 import { EventEmitter } from 'events';
 import type { AnsiLogger } from 'matterbridge/logger';
@@ -559,6 +560,7 @@ export class RoombaConnection extends EventEmitter {
           this.mergeState(state);
           if (this.config.verboseState) this.logStateDelta(state);
           this.emit('stateUpdate', this.getStatus());
+          this.checkDock();
         });
 
         this.robot.on('close', () => {
@@ -967,6 +969,20 @@ export class RoombaConnection extends EventEmitter {
    * Poll fast for the whole mission, pauses included: a paused robot is often
    * picked up, refilled or restarted from its own button.
    */
+  private lastDockQueryMs = 0;
+
+  private checkDock(): void {
+    const status = this.getStatus();
+    // Ask again soon after a clean, whatever the timer says.
+    if (status.missionInProgress) this.lastDockQueryMs = 0;
+    if (!this.robot || !shouldQueryDock(status, Date.now() - this.lastDockQueryMs)) return;
+    this.lastDockQueryMs = Date.now();
+    const command = { command: 'querydock', time: Math.floor(Date.now() / 1000), initiator: 'localApp' };
+    this.robot.publish('cmd', JSON.stringify(command), (err) => {
+      if (err) this.log.debug(`Dock query failed: ${err}`);
+    });
+  }
+
   private pollingInterval(status: RoombaStatus): number {
     return status.running || status.docking || status.paused ? this.activeRefreshMs : this.idleRefreshMs;
   }
@@ -1188,6 +1204,11 @@ export class RoombaConnection extends EventEmitter {
   async find(): Promise<void> {
     if (!this.robot) throw new Error('Not connected');
     await this.robot.find();
+  }
+
+  /** Where the robot listens, to check whether it is back on the network. */
+  getAddress(): string {
+    return this.config.ipAddress;
   }
 
   disconnect(): void {

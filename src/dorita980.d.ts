@@ -170,6 +170,8 @@ declare module 'dorita980' {
     /** Trigger the AutoEmpty dock to evacuate the bin (CleanBase models only). */
     evac(): Promise<void>;
 
+    /** The robot object is the MQTT client itself. */
+    publish(topic: string, message: string, callback?: (err?: Error) => void): void;
     /** Write raw robot preferences (an MQTT `delta`). */
     setPreferences(prefs: Record<string, unknown>): Promise<void>;
 
