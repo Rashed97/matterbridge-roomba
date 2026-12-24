@@ -12,8 +12,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the water tank are reported as Matter's `EmptyingDustBin`, `CleaningMop`
   and `FillingWaterTank` states.
 - **Dock alerts**: bag missing, bag full, clogged, not sealing, not
-  responding, no power. Matter has no standard errors for these, so they are
-  manufacturer-specific errors with a text label. They are raised only when
+  responding, no power. Bag problems use Matter's standard dust bin errors;
+  the others have no standard equivalent, so they are manufacturer-specific
+  errors with a text label. They are raised only when
   no clean is running, because Matter requires the Error state with any error.
 - **Room tracking that follows the robot.** The current room now changes when
   the robot drives to the next one, using the travelling/cleaning signal it

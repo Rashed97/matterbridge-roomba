@@ -40,10 +40,10 @@ describe('dock activity', () => {
 
 describe('dock faults', () => {
   it.each([
-    [350, DockError.BagMissing, 'Dock bag missing'],
+    [350, ES.DustBinMissing, undefined],
     [351, DockError.Clogged, 'Dock clogged'],
     [352, DockError.NotSealing, 'Dock not sealing'],
-    [353, DockError.BagFull, 'Dock bag full'],
+    [353, ES.DustBinFull, undefined],
     [360, DockError.CannotCommunicate, 'Dock not responding'],
     [365, DockError.Other, 'Dock needs attention'],
   ])('dock.state %i', (code, errorStateId, errorStateLabel) => {
@@ -52,13 +52,14 @@ describe('dock faults', () => {
     expect(statusToOperationalState(s)).toBe(OS.Error);
   });
 
-  it('stays in the manufacturer range with labels Matter accepts', () => {
+  it('uses a label only for manufacturer errors, within the length limits', () => {
     for (let code = 350; code < 400; code++) {
       const error = dockErrorFor(code);
       if (!error) continue;
-      expect(error.errorStateId).toBeGreaterThanOrEqual(0x80);
-      expect(error.errorStateId).toBeLessThanOrEqual(0xbf);
-      expect(error.errorStateLabel!.length).toBeLessThanOrEqual(64);
+      const custom = error.errorStateId >= 0x80 && error.errorStateId <= 0xbf;
+      expect(custom || [ES.DustBinFull, ES.DustBinMissing].includes(error.errorStateId)).toBe(true);
+      expect(error.errorStateLabel !== undefined).toBe(custom);
+      expect(error.errorStateLabel?.length ?? 0).toBeLessThanOrEqual(64);
       expect(error.errorStateDetails!.length).toBeLessThanOrEqual(64);
     }
   });
@@ -70,7 +71,7 @@ describe('dock faults', () => {
   it('waits until the clean is over', () => {
     expect(statusToError(status('clean', 'run', dock(353))).errorStateId).toBe(ES.NoError);
     expect(statusToOperationalState(status('clean', 'run', dock(353)))).toBe(OS.Running);
-    expect(statusToError(status('none', 'charge', dock(353))).errorStateId).toBe(DockError.BagFull);
+    expect(statusToError(status('none', 'charge', dock(353))).errorStateId).toBe(ES.DustBinFull);
   });
 
   it("a robot fault outranks the dock's", () => {

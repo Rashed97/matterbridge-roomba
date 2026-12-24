@@ -118,7 +118,7 @@ While docked, the robot reports what the dock is doing: emptying the dust bin, w
 | No power from dock | robot error 104 |
 | Dock needs attention | any other 350–399, except 355 |
 
-Matter has no standard error for these, so they use its manufacturer-specific range with a text label. Whether that text is shown depends on the app. iRobot doesn't document the codes; the meanings come from other open-source projects.
+A missing or full bag uses Matter's standard dust bin errors, with details saying it is the dock's bag. The rest have no standard equivalent and use the manufacturer-specific range with a text label; Apple Home shows those as "Unknown Error". iRobot doesn't document the codes; the meanings come from other open-source projects.
 
 ## Server vs bridged mode
 

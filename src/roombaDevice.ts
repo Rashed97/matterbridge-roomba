@@ -1718,7 +1718,7 @@ export class RoombaDevice {
         if (errorState.errorStateId !== RvcOperationalState.ErrorState.NoError) {
           this.log.info(
             `Robot error transition: id=${errorState.errorStateId} (Roomba errorCode=${status.errorCode}, binFull=${status.binFull}, tankLevel=${status.tankLevel}, dock=${status.dockState ?? 'n/a'})` +
-              (errorState.errorStateLabel ? ` "${errorState.errorStateLabel}"` : ''),
+              (errorState.errorStateDetails ? ` "${errorState.errorStateDetails}"` : ''),
           );
         }
         this.lastPushed.errorStateId = errorState.errorStateId;

@@ -82,7 +82,7 @@ describe.skipIf(!supported)('registers on a real Matter node', () => {
 
       roomba.updateMatterState(at({}));
       await settle();
-      expect(state()).toMatchObject({ operationalState: 3, operationalError: { errorStateId: 0x81, errorStateLabel: 'Dock bag full' } });
+      expect(state()).toMatchObject({ operationalState: 3, operationalError: { errorStateId: 67, errorStateDetails: 'Dock bag full: replace it (code 353)' } });
       expect(events).toHaveLength(1);
 
       roomba.updateMatterState(at({ running: true, charging: false, docked: false, missionInProgress: true, phase: 'run', cycle: 'clean' }));

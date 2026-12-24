@@ -1,8 +1,10 @@
 /**
  * Problems reported by the dock itself (`dock.state`), as Matter errors.
  *
- * Matter has no standard error for a dock's bag or air path (`DustBinFull` is
- * the robot's own bin), so these use the range reserved for manufacturers,
+ * A full or missing bag is reported as Matter's standard DustBinFull or
+ * DustBinMissing, with `errorStateDetails` saying it is the dock's bag: Apple
+ * Home only names errors it knows and shows "Unknown Error" for the rest.
+ * Faults with no standard equivalent use the range reserved for manufacturers,
  * 0x80-0xBF, with the required `errorStateLabel`.
  *
  * iRobot doesn't document the codes. The ones named here are read the same way
@@ -12,8 +14,6 @@
 import { RvcOperationalState } from 'matterbridge/matter/clusters';
 
 export const DockError = {
-  BagMissing: 0x80,
-  BagFull: 0x81,
   Clogged: 0x82,
   NotSealing: 0x83,
   CannotCommunicate: 0x84,
@@ -24,11 +24,14 @@ export const DockError = {
   Other: 0x8f,
 } as const;
 
-const DOCK_ERRORS: Record<number, [id: number, label: string, details: string]> = {
-  350: [DockError.BagMissing, 'Dock bag missing', 'Put a bag in the dock and close the lid'],
+const { DustBinMissing, DustBinFull } = RvcOperationalState.ErrorState;
+
+/** Matter only allows a label on manufacturer-specific errors. */
+const DOCK_ERRORS: Record<number, [id: number, label: string | undefined, details: string]> = {
+  350: [DustBinMissing, undefined, 'Dock bag missing: put one in and close the lid'],
   351: [DockError.Clogged, 'Dock clogged', 'Clear the dock and robot suction ports'],
   352: [DockError.NotSealing, 'Dock not sealing', 'Check the dock lid and the robot position'],
-  353: [DockError.BagFull, 'Dock bag full', 'Replace the bag in the dock'],
+  353: [DustBinFull, undefined, 'Dock bag full: replace it'],
   360: [DockError.CannotCommunicate, 'Dock not responding', 'Clean the contacts and re-dock the robot'],
 };
 
