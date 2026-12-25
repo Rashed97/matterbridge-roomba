@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] — Unreleased
+
+### Fixed
+
+- **A robot stayed offline after the router gave it a new address.** The
+  address found by discovery was saved to the config and then treated as set
+  by hand. The plugin now always uses the address the robot itself announces,
+  at startup and while reconnecting. An address you set is still used when the
+  robot can't be discovered, e.g. on another subnet.
+
 ## [1.9.0] — 2026-12-25
 
 ### Added
@@ -592,6 +602,7 @@ workaround.
 Initial implementation. Exposes a single Roomba as a Matter RVC device with
 basic clean / pause / resume / dock commands and operational-state mapping.
 
+[1.9.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.9.1
 [1.9.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.9.0
 [1.8.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.1
 [1.8.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.0

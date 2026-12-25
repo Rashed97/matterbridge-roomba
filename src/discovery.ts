@@ -170,3 +170,26 @@ export async function discoverRoombas(
     });
   });
 }
+
+/**
+ * Point each device at the address its robot is announcing. The robot's own
+ * announcement beats a configured address, which goes stale when the router
+ * hands out a new one, but only when matched by BLID: a name can be shared or
+ * reused, so it only fills in a missing address.
+ *
+ * @returns the devices whose address changed, with the old one.
+ */
+export function applyDiscoveredAddresses<T extends { blid?: string; name?: string; ipAddress?: string }>(
+  devices: T[],
+  found: DiscoveryResult,
+): Array<{ device: T; robot: DiscoveredRobot; previous?: string }> {
+  const changes: Array<{ device: T; robot: DiscoveredRobot; previous?: string }> = [];
+  for (const device of devices) {
+    const byBlid = device.blid ? found.byBlid.get(device.blid) : undefined;
+    const robot = byBlid ?? (!device.ipAddress && device.name ? found.byName.get(device.name) : undefined);
+    if (!robot || robot.ipAddress === device.ipAddress) continue;
+    changes.push({ device, robot, previous: device.ipAddress || undefined });
+    device.ipAddress = robot.ipAddress;
+  }
+  return changes;
+}

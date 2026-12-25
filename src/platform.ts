@@ -14,7 +14,7 @@ import { getRoombaCloudCredentials, RoombaCloudClient, RoombaCloudError } from '
 import { canonicalAreaType } from './serviceAreaBuilder.js';
 import { mergeCloudMaps, mergeLocalCaptures, type CloudMap, type DeviceRoomConfig, type RoomSyncResult } from './roomSync.js';
 import type { RoombaStatus } from './roombaConnection.js';
-import { discoverRoombas, type DiscoveredRobot } from './discovery.js';
+import { applyDiscoveredAddresses, discoverRoombas, type DiscoveredRobot } from './discovery.js';
 import { isPortOpen, withTimeout } from './utils.js';
 
 const ROBOT_PORT = 8883;
@@ -193,9 +193,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
    *
    * - Fills missing `devices[].ipAddress` by matching on BLID (preferred)
    *   then `name`.
-   * - Surfaces a warning when a configured IP differs from what the robot
-   *   is currently announcing (DHCP-renumbered common cause of "suddenly
-   *   offline").
+   * - Replaces a configured address the robot has moved away from.
    * - Silent when LAN discovery finds nothing AND nothing in config needed
    *   it (e.g. cross-subnet manual setup) — to avoid needless warnings.
    */
@@ -226,25 +224,12 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       return;
     }
 
-    for (const dev of devices) {
-      const match: DiscoveredRobot | undefined =
-        (dev.blid && result.byBlid.get(dev.blid)) ||
-        (dev.name && result.byName.get(dev.name)) ||
-        undefined;
-      if (!match) continue;
-      if (!dev.ipAddress) {
-        dev.ipAddress = match.ipAddress;
-        this.log.info(
-          `Auto-discovered ipAddress=${match.ipAddress} for "${dev.name ?? match.robotname}" ` +
-            `(blid=${match.blid}, sku=${match.sku || 'unknown'}, mac=${match.mac ?? '(not reported)'})`,
-        );
-      } else if (dev.ipAddress !== match.ipAddress) {
-        this.log.warn(
-          `Configured ipAddress (${dev.ipAddress}) for "${dev.name ?? match.robotname}" ` +
-            `differs from the address the robot is currently announcing (${match.ipAddress}). ` +
-            `If the robot is unreachable, update the config or remove ipAddress to auto-track DHCP changes.`,
-        );
-      }
+    for (const { device, robot, previous } of applyDiscoveredAddresses(devices, result)) {
+      this.log.info(
+        previous
+          ? `"${device.name ?? robot.robotname}" has moved from ${previous} to ${robot.ipAddress}; using the new address.`
+          : `Found "${device.name ?? robot.robotname}" at ${robot.ipAddress} (sku=${robot.sku || 'unknown'}).`,
+      );
     }
   }
 
@@ -1014,6 +999,7 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       const connection = this.connections.get(blid);
       if (connection) {
         try {
+          await this.findRobot(blid, connection);
           await connection.connect();
           const device = this.roombaDevices.get(blid);
           if (device) {
@@ -1045,19 +1031,36 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
    * connection, which it allows only one of, and is left to the slow retries.
    */
   private reconnectWhenBack(blid: string, attempt: () => Promise<void>): void {
-    const host = this.connections.get(blid)?.getAddress();
-    if (!host) return;
+    const connection = this.connections.get(blid);
+    if (!connection) return;
     let wasGone = false;
     const check = setInterval(async () => {
-      const online = await isPortOpen(host, ROBOT_PORT, 3_000);
+      const moved = await this.findRobot(blid, connection);
+      const online = moved || (await isPortOpen(connection.getAddress(), ROBOT_PORT, 3_000));
       if (this.onlineChecks.get(blid) !== check) return;
-      if (online && wasGone) {
+      if (online && (wasGone || moved)) {
         this.log.info(`Roomba ${blid} is back on the network`);
         await attempt();
       }
       wasGone = !online;
     }, ONLINE_CHECK_MS);
     this.onlineChecks.set(blid, check);
+  }
+
+  /** Ask the network where the robot is now. Returns true if it has moved. */
+  private async findRobot(blid: string, connection: RoombaConnection): Promise<boolean> {
+    try {
+      const robot = (await discoverRoombas(2_000, this.log)).byBlid.get(blid);
+      if (!robot || robot.ipAddress === connection.getAddress()) return false;
+      this.log.info(`Roomba ${blid} has moved from ${connection.getAddress()} to ${robot.ipAddress}`);
+      connection.setAddress(robot.ipAddress);
+      const entry = this.platformConfig.devices?.find((d) => d.blid === blid);
+      if (entry) entry.ipAddress = robot.ipAddress;
+      return true;
+    } catch (err) {
+      this.log.debug(`Discovery while reconnecting failed: ${err}`);
+      return false;
+    }
   }
 
   private clearReconnect(blid: string): void {

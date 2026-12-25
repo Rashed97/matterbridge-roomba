@@ -13,7 +13,7 @@ Uses [`@karlvr/dorita980`](https://github.com/karlvr/dorita980) for **local MQTT
 - **Full Matter 1.4 RVC error coverage.** Stuck, brush/wheel jammed, bin missing/full, water tank missing/empty/lid-open, mop-pad missing, failed-to-dock, low battery — all mapped from Roomba error codes and surfaced via `OperationalError` events so your phone can push-notify you.
 - **Multi-floor homes.** j7+/j9+/s9+ with multiple persistent maps show rooms grouped by floor.
 - **Cloud-assisted onboarding.** Paste your iRobot account email/password; the plugin auto-fetches every robot's BLID and local MQTT password.
-- **Auto-IP on the LAN.** A UDP/5678 broadcast probe at startup finds every Roomba on the subnet and fills in `ipAddress` automatically. Survives DHCP-renumbered robots with a log warning.
+- **Auto-IP on the LAN.** A UDP/5678 broadcast probe at startup finds every Roomba on the subnet and fills in `ipAddress` automatically. Follows the robot when your router gives it a new address.
 - **Per-room progress reporting.** Matter 1.4 ServiceArea `ProgressReporting` feature exposes Pending / Operating / Completed / Skipped per room during a multi-room mission — so Apple Home can show "cleaning: Living Room → Kitchen → Done" as it happens.
 - **Vacuum-accurate metadata in HA / Google Home.** Hardware version, serial number, part number, and the robot's own SSID show up correctly in the controller's "Matter Info" panel — not the Matterbridge host's.
 - **Rooms with their real names.** With your iRobot account set, rooms, floors and room types are read from the iRobot app automatically and kept in sync when you edit the map. Without an account, rooms are captured from your cleans. Rename, retype or hide rooms in the plugin settings — changes reach Home apps without a restart.
@@ -60,7 +60,7 @@ The simplest setup: just your iRobot account email/password + the robot's name.
 
 Restart the plugin — BLID, local MQTT password, model, and firmware are fetched from the iRobot cloud automatically, and the **IP address is auto-discovered on the LAN** (UDP broadcast on port 5678, the same protocol the iRobot app uses). Use **Test cloud login** in the frontend to verify credentials before restarting.
 
-You can still set `ipAddress` manually — needed only when Matterbridge and the Roomba are on different subnets, or when you're running Matterbridge in a docker bridge network (which silently drops the discovery probe). A warning is logged if auto-discovery and the configured value disagree, so you'll know if DHCP has moved the robot.
+You can still set `ipAddress` manually — needed only when Matterbridge and the Roomba are on different subnets, or when you're running Matterbridge in a docker bridge network (which silently drops the discovery probe). If the robot answers discovery, the address it announces is used, so a new address from your router is picked up by itself.
 
 With the account set, your rooms (names, floors and room types from the iRobot app) are synced automatically at startup — see [Rooms](#rooms).
 

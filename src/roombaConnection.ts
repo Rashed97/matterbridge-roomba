@@ -1211,6 +1211,11 @@ export class RoombaConnection extends EventEmitter {
     return this.config.ipAddress;
   }
 
+  /** Use a new address from the next connection attempt on. */
+  setAddress(ipAddress: string): void {
+    this.config.ipAddress = ipAddress;
+  }
+
   disconnect(): void {
     this.stopPolling();
     this.teardownRobot();
