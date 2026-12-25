@@ -46,4 +46,4 @@ jobs:
       - run: test -f dist/module.js
       - run: |
           case "$TAG" in *-*) DIST_TAG=beta ;; *) DIST_TAG=latest ;; esac
-          npm stage publish --access public --tag "$DIST_TAG"
+          npm stage publish --access public --tag "$DIST_TAG" --loglevel verbose
