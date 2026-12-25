@@ -58,7 +58,7 @@ The simplest setup: just your iRobot account email/password + the robot's name.
 }
 ```
 
-Restart the plugin — BLID, local MQTT password, model, and firmware are fetched from the iRobot cloud automatically, and the **IP address is auto-discovered on the LAN** (UDP broadcast on port 5678, the same protocol the iRobot app uses). Use **Test cloud login** in the frontend to verify credentials before restarting.
+Restart the plugin — BLID, local MQTT password, model, and firmware are fetched from the iRobot cloud automatically, and the **IP address is auto-discovered on the LAN** (UDP broadcast on port 5678, the same protocol the iRobot app uses). Use **Test login** in the frontend to verify credentials before restarting.
 
 You can still set `ipAddress` manually — needed only when Matterbridge and the Roomba are on different subnets, or when you're running Matterbridge in a docker bridge network (which silently drops the discovery probe). If the robot answers discovery, the address it announces is used, so a new address from your router is picked up by itself.
 
@@ -130,8 +130,8 @@ If you prefer a single pairing code for all Matterbridge plugins, set `"serverMo
 
 See [ONBOARDING.md](./ONBOARDING.md#part-2--rooms) for the full walkthrough. The short version:
 
-- **With an iRobot account** (`cloud.email` / `cloud.password`): rooms, floors and room types are read from the iRobot app at startup. Edits to the map in the iRobot app are picked up automatically (or immediately with **Refresh rooms from iRobot app now**). Rooms you rename here keep your name.
-- **Without an account:** clean rooms one at a time from the iRobot app, then hit **Save rooms captured from cleans**. Rooms get placeholders like `Room 3 (cleaned alone Dec 19 14:02)` — rename them in the plugin settings.
+- **With an iRobot account** (`cloud.email` / `cloud.password`): rooms, floors and room types are read from the iRobot app at startup. Edits to the map in the iRobot app are picked up automatically (or immediately with **Refresh rooms**). Rooms you rename here keep your name.
+- **Without an account:** clean rooms one at a time from the iRobot app, then hit **Save rooms**. Rooms get placeholders like `Room 3 (cleaned alone Dec 19 14:02)` — rename them in the plugin settings.
 
 Either way, renaming a room, picking its **Room type** (the icon), or unticking **Show in Home apps** takes effect on **Confirm** — no restart.
 
@@ -142,8 +142,8 @@ Either way, renaming a room, picking its **Room type** (the icon), or unticking 
 | `cloud.email` / `cloud.password` | — | iRobot account for auto-discovering robots |
 | `cloud.countryCode` | `"US"` | ISO-2 country code (rarely needs changing) |
 | `cloudRoomSync` | `true` | With cloud credentials: sync rooms/floors/room types from the iRobot app at startup and when the map changes |
-| `refreshCloudRooms` | `false` | One-shot button: re-read rooms from the iRobot cloud now |
-| `applyDiscoveredRooms` | `false` | One-shot button: add rooms captured from cleans (no-account setups) |
+| `refreshCloudRooms` | `false` | Button: re-read rooms from the iRobot cloud now |
+| `applyDiscoveredRooms` | `false` | Button: add rooms captured from cleans (no-account setups) |
 | `devices[].name` | — | Friendly name shown in the Matter controller |
 | `devices[].blid` | — | Robot's MQTT username (auto-filled by cloud onboarding) |
 | `devices[].password` | — | Robot's LOCAL MQTT password (not your iRobot password) |
@@ -174,7 +174,7 @@ Full JSON schema in [`matterbridge-roomba.schema.json`](./matterbridge-roomba.sc
 - **Firmware shows the Matterbridge version (e.g. "3.7.4") in Apple Home** — Matterbridge older than 3.10.0 stamps its own version and the host kernel on the root node. Update Matterbridge to 3.10.0 or newer, which passes the robot's own firmware/hardware through; then remove + re-pair the accessory, because HomeKit caches these values at pairing.
 - **"Could not find a cloud robot matching …"** — the robot's name in your iRobot app doesn't match the `name` in config (case-insensitive). Rename in iRobot or update config.
 - **Robot keeps re-undocking, or halts in place, after "Send to Dock"** — fixed in v1.7.3: the plugin pauses, docks, and ends the mission once the robot is on the dock.
-- **Room-targeted cleans fall back to whole-home** — means `pmapId` / `userPmapvId` aren't set, or a `regionId` in config is missing. With an iRobot account use **Refresh rooms from iRobot app now**; without, re-capture the room.
+- **Room-targeted cleans fall back to whole-home** — means `pmapId` / `userPmapvId` aren't set, or a `regionId` in config is missing. With an iRobot account use **Refresh rooms**; without, re-capture the room.
 - **"The iRobot cloud returned no rooms for this robot"** — no labelled Smart Map yet, or a newer model whose maps the plugin can't read from the cloud yet. Room capture from cleans works on every model.
 - **Multi-room clean shows the wrong current room** — robots don't say which room they are in. The plugin follows the planned order and moves on when the robot drives to another place, so rooms that are very close together can be missed, and it is off if the robot changes the order. Robots that don't report driving (some Braavas) use time estimates instead. Whole-home cleans have no room list, so no room is shown.
 

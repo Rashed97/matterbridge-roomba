@@ -807,7 +807,7 @@ export class RoombaDevice {
       // Subclass the feature-enabled base behavior and implement each
       // required command. Returns are the matter.js response shapes for
       // each command (see @matter/types/clusters/network-commissioning).
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+       
       const ReadOnlyWifiNC = class extends BaseWifiNC {
         // spec: return a list of visible WiFi networks. We have no way to
         // scan and no reason to; return Success + an empty result set. The
@@ -975,7 +975,7 @@ export class RoombaDevice {
         ? this.rooms.map((r) => r.areaId)
         : this.selectedAreas;
       try {
-        this.device.setAttribute('serviceArea', 'selectedAreas', mirrorValue, this.log);
+        this.publish('serviceArea', 'selectedAreas', mirrorValue);
       } catch (err) {
         this.log.debug(`Failed to mirror selectedAreas: ${err}`);
       }
@@ -1208,8 +1208,9 @@ export class RoombaDevice {
         // attribute change, so we must NOT also trigger it manually (double
         // event + wrong payload shape).
         try {
-          const payload = { errorStateId: mopGuard.errorStateId, errorStateLabel: mopGuard.statusText };
-          this.device.setAttribute('rvcOperationalState', 'operationalError', payload, this.log);
+          // Standard errors carry details, not a label, or matter.js rejects them.
+          const payload = { errorStateId: mopGuard.errorStateId, errorStateDetails: mopGuard.statusText.slice(0, 64) };
+          this.publish('rvcOperationalState', 'operationalError', payload);
         } catch (err) {
           this.log.debug(`Pre-run mop-guard error surfacing failed: ${err}`);
         }
@@ -1322,6 +1323,13 @@ export class RoombaDevice {
     await this.connection.cleanRoom(missionPmapId, missionUserPmapvId, regions);
   }
 
+  /** Write a Matter attribute in the background; a rejected value is logged. */
+  private publish(cluster: string, attribute: string, value: unknown): void {
+    Promise.resolve(this.device.setAttribute(cluster, attribute, value as never, this.log)).catch((err: unknown) =>
+      this.log.warn(`Matter rejected ${cluster}.${attribute}: ${err}`),
+    );
+  }
+
   /** What the clean modes do on this robot. Takes effect on the next clean. */
   setCleanOptions(options: CleanOptions): void {
     this.cleanOptions = options;
@@ -1405,7 +1413,7 @@ export class RoombaDevice {
         totalOperationalTime: null,
         estimatedTime: null,
       }));
-      this.device.setAttribute('serviceArea', 'progress', value, this.log);
+      this.publish('serviceArea', 'progress', value);
       // Surface the current per-area status in the log so users can verify
       // PROG at a glance without having to read the attribute from HA's
       // developer tools. One-liner of "room N: Operating" etc.
@@ -1502,7 +1510,7 @@ export class RoombaDevice {
     if (areas.size === 0) return;
     this.selectedAreas = [...areas];
     this.log.info(`Showing the rooms of this clean: [${this.selectedAreas.join(', ')}] (started by ${command.initiator})`);
-    this.device.setAttribute('serviceArea', 'selectedAreas', this.selectedAreas, this.log);
+    this.publish('serviceArea', 'selectedAreas', this.selectedAreas);
     this.startRoomTracking({
       elapsedMs: this.joinedMidMission ? Math.max(1, Date.now() - startedAt) : undefined,
       twoPass: command.regions[0].params?.twoPass as boolean | undefined,
@@ -1533,7 +1541,7 @@ export class RoombaDevice {
     }
     if (areaId === this.lastPushed.currentArea) return;
     try {
-      this.device.setAttribute('serviceArea', 'currentArea', areaId, this.log);
+      this.publish('serviceArea', 'currentArea', areaId);
       this.lastPushed.currentArea = areaId;
     } catch (err) {
       this.log.debug(`Failed to set currentArea=${areaId}: ${err}`);
@@ -1597,7 +1605,7 @@ export class RoombaDevice {
     // fabric layer handles offline detection.
     if (this.serverMode) return;
     try {
-      this.device.setAttribute('bridgedDeviceBasicInformation', 'reachable', reachable, this.log);
+      this.publish('bridgedDeviceBasicInformation', 'reachable', reachable);
     } catch (err) {
       this.log.debug(`setReachable(${reachable}) failed: ${err}`);
     }
@@ -1690,7 +1698,7 @@ export class RoombaDevice {
       const reported = hideEndedMission(status, this.endRequested);
       const runMode = statusToRunMode(reported);
       if (runMode !== this.lastPushed.runMode) {
-        this.device.setAttribute('rvcRunMode', 'currentMode', runMode, this.log);
+        this.publish('rvcRunMode', 'currentMode', runMode);
         this.lastPushed.runMode = runMode;
       }
 
@@ -1700,7 +1708,7 @@ export class RoombaDevice {
       const errorState = statusToError(reported, { hasTank: this.robotHasSeenTank });
       const opState = statusToOperationalState(reported, errorState);
       if (opState !== this.lastPushed.opState) {
-        this.device.setAttribute('rvcOperationalState', 'operationalState', opState, this.log);
+        this.publish('rvcOperationalState', 'operationalState', opState);
         this.lastPushed.opState = opState;
       }
 
@@ -1714,7 +1722,7 @@ export class RoombaDevice {
         // `{ errorState }`), which silently failed at runtime on newer
         // matterbridge ("cluster not found" — the manual path bypasses the
         // reactor) and broke the type-check on matterbridge ≥ 3.9.
-        this.device.setAttribute('rvcOperationalState', 'operationalError', errorState, this.log);
+        this.publish('rvcOperationalState', 'operationalError', errorState);
         if (errorState.errorStateId !== RvcOperationalState.ErrorState.NoError) {
           this.log.info(
             `Robot error transition: id=${errorState.errorStateId} (Roomba errorCode=${status.errorCode}, binFull=${status.binFull}, tankLevel=${status.tankLevel}, dock=${status.dockState ?? 'n/a'})` +
@@ -1727,13 +1735,13 @@ export class RoombaDevice {
       // Matter spec: batPercentRemaining is 0-200, representing 0-100% in 0.5% steps
       const batteryPct = Math.min(status.batteryLevel * 2, 200);
       if (batteryPct !== this.lastPushed.batteryPct) {
-        this.device.setAttribute('powerSource', 'batPercentRemaining', batteryPct, this.log);
+        this.publish('powerSource', 'batPercentRemaining', batteryPct);
         this.lastPushed.batteryPct = batteryPct;
       }
 
       const chargeLevel = batteryToChargeLevel(status.batteryLevel);
       if (chargeLevel !== this.lastPushed.batChargeLevel) {
-        this.device.setAttribute('powerSource', 'batChargeLevel', chargeLevel, this.log);
+        this.publish('powerSource', 'batChargeLevel', chargeLevel);
         this.lastPushed.batChargeLevel = chargeLevel;
       }
 
@@ -1743,7 +1751,7 @@ export class RoombaDevice {
         chargeState = status.batteryLevel >= 100 ? 2 : 1;
       }
       if (chargeState !== this.lastPushed.batChargeState) {
-        this.device.setAttribute('powerSource', 'batChargeState', chargeState, this.log);
+        this.publish('powerSource', 'batChargeState', chargeState);
         this.lastPushed.batChargeState = chargeState;
       }
 

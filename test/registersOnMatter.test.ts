@@ -121,6 +121,19 @@ describe.skipIf(!supported)('registers on a real Matter node', () => {
     });
   }, 20_000);
 
+  it('shows why a mop clean cannot start', async () => {
+    await onNode('no-pad', 'mop', false, async (roomba: { device: Node }, connection) => {
+      connection.status = { running: false, paused: false, installedTool: { padFaulted: true, mopInstalled: true } };
+      await roomba.device.commandsOf('rvcCleanMode').changeToMode({ newMode: 7 });
+      await roomba.device.commandsOf('rvcRunMode').changeToMode({ newMode: 2 });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(roomba.device.stateOf('rvcOperationalState')).toMatchObject({
+        operationalState: 3,
+        operationalError: { errorStateId: 71, errorStateDetails: expect.stringContaining('pad is missing') },
+      });
+    });
+  }, 20_000);
+
   it("says a clean failed when the robot can't be reached, and stays Idle", async () => {
     await onNode('offline', 'vacuum', true, async (roomba: { device: Node }) => {
       const response = await roomba.device.commandsOf('rvcRunMode').changeToMode({ newMode: 2 });

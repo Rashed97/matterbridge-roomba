@@ -1,6 +1,6 @@
 {
   "name": "matterbridge-roomba",
-  "version": "1.9.1",
+  "version": "1.10.0",
   "description": "Matterbridge plugin for iRobot Roomba vacuum cleaners",
   "author": "Rashed97",
   "license": "Apache-2.0",
@@ -48,7 +48,7 @@
     "clean": "rm -rf dist",
     "start": "tsc && matterbridge -childbridge",
     "dev:link": "npm link matterbridge",
-    "lint": "eslint src --ext .ts",
+    "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
     "prepublishOnly": "npm run clean && npm run build && npm test"
@@ -57,9 +57,11 @@
     "dorita980": "npm:@karlvr/dorita980@^3.2.1"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/node": "^22.0.0",
     "eslint": "^9.0.0",
     "typescript": "^5.7.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^2.0.0"
   }
 }

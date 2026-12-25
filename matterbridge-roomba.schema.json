@@ -24,10 +24,11 @@
       "default": false
     },
     "testCloudLogin": {
-      "title": "Test cloud login",
-      "description": "Toggle on and Confirm to run a one-off iRobot cloud login test. Results appear in the Matterbridge logs. Toggle is auto-reset.",
+      "title": "Test the iRobot login entered below",
+      "description": "Checks the email and password in the form, before you save them.",
       "type": "boolean",
-      "default": false
+      "default": false,
+      "buttonText": "Test login"
     },
     "cloudRoomSync": {
       "title": "Sync rooms from the iRobot app",
@@ -36,16 +37,20 @@
       "default": true
     },
     "refreshCloudRooms": {
-      "title": "Refresh rooms from iRobot app now",
-      "description": "Toggle on and Confirm to re-read rooms from the iRobot cloud right away (e.g. after editing the map in the iRobot app). Changes reach Home apps without a restart. Toggle is auto-reset.",
+      "title": "Read rooms from the iRobot app again",
+      "description": "After editing the map in the iRobot app. Reaches Home apps without a restart.",
       "type": "boolean",
-      "default": false
+      "default": false,
+      "buttonText": "Refresh rooms",
+      "buttonClose": true
     },
     "applyDiscoveredRooms": {
-      "title": "Save rooms captured from cleans (no iRobot account)",
-      "description": "For setups WITHOUT an iRobot account: every room cleaned from the iRobot app or the robot is captured automatically (and kept across restarts). Toggle on and Confirm to add them to each device's rooms. Each gets a placeholder like 'Room 3 (cleaned alone Dec 19 14:02)' — clean rooms one at a time to tell them apart, then rename them under Devices. Changes reach Home apps as soon as you Confirm — ignore the restart banner. Toggle is auto-reset.",
+      "title": "Save rooms captured from cleans (for setups without an iRobot account)",
+      "description": "Adds every room cleaned so far, with a placeholder like 'Room 3 (cleaned alone Dec 19 14:02)' to rename under Devices.",
       "type": "boolean",
-      "default": false
+      "default": false,
+      "buttonText": "Save rooms",
+      "buttonClose": true
     },
     "cloud": {
       "description": "Optional iRobot account. Lets the plugin fetch each robot's BLID and local password, and read room names from the iRobot app (see 'Sync rooms from the iRobot app'). A wrong password is tried once per start only, so it can't lock your account.",
@@ -57,7 +62,8 @@
         },
         "password": {
           "description": "iRobot account password.",
-          "type": "string"
+          "type": "string",
+          "ui:widget": "password"
         },
         "countryCode": {
           "description": "Two-letter ISO country code for the iRobot cloud discovery endpoint (e.g. US, DE, JP). Defaults to US; Gigya federates so it usually doesn't matter.",
@@ -84,7 +90,8 @@
           },
           "password": {
             "description": "Robot's LOCAL MQTT password (not your iRobot account password). Auto-filled when cloud credentials are set.",
-            "type": "string"
+            "type": "string",
+            "format": "password"
           },
           "ipAddress": {
             "description": "Robot IP address on your local network. Optional: the plugin broadcasts a UDP/5678 discovery probe at startup and auto-fills this from the Roomba's reply (works on every Roomba generation). Set it manually if your Matterbridge host can't reach the robot's subnet via broadcast (e.g. docker bridge networking without host mode, or a VLAN that doesn't forward UDP broadcasts).",

@@ -4,7 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.9.1] — Unreleased
+## [1.10.0] — Unreleased
+
+### Added
+
+- **Buttons in the settings** for testing the iRobot login, refreshing rooms
+  and saving captured rooms, instead of switches you turn on and confirm. The
+  login test uses what is typed in, before you save it, and shows the result.
+- Passwords are hidden in the settings.
 
 ### Fixed
 
@@ -13,6 +20,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   by hand. The plugin now always uses the address the robot itself announces,
   at startup and while reconnecting. An address you set is still used when the
   robot can't be discovered, e.g. on another subnet.
+- The reason a mop clean can't start (pad or tank missing) never reached
+  controllers.
+- Values Matter rejects are logged instead of being lost.
 
 ## [1.9.0] — 2026-12-25
 
@@ -602,7 +612,7 @@ workaround.
 Initial implementation. Exposes a single Roomba as a Matter RVC device with
 basic clean / pause / resume / dock commands and operational-state mapping.
 
-[1.9.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.9.1
+[1.10.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.10.0
 [1.9.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.9.0
 [1.8.1]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.1
 [1.8.0]: https://github.com/Rashed97/matterbridge-roomba/releases/tag/v1.8.0

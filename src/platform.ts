@@ -54,10 +54,9 @@ interface RoombaPlatformConfig extends PlatformConfig {
    */
   cloud?: CloudCredentials;
   /**
-   * Virtual boolean "buttons" — toggled on from the config UI, processed in
-   * onConfigChanged, then reset to false and re-saved so they behave like one-shot
-   * actions. We can't use rjsf action widgets because matterbridge's frontend uses
-   * vanilla react-jsonschema-form which doesn't ship that widget.
+   * Shown as buttons in the config editor (`buttonText` in the schema), which
+   * call onAction. Setting one to true in the config file still works: it is
+   * processed at startup or on save, then reset.
    */
   testCloudLogin?: boolean;
   applyDiscoveredRooms?: boolean;
@@ -785,6 +784,21 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
     await this.applyRoomEditsLive();
   }
 
+  /** A button in the config editor was pressed. `formData` is the form as shown, saved or not. */
+  override async onAction(action: string, _value?: string, _id?: string, formData?: PlatformConfig): Promise<void> {
+    switch (action) {
+      case 'testCloudLogin':
+        // Test what is typed in, so a login can be checked before saving it.
+        return this.runTestCloudLogin((formData as RoombaPlatformConfig | undefined)?.cloud);
+      case 'refreshCloudRooms':
+        return this.runRefreshCloudRooms();
+      case 'applyDiscoveredRooms':
+        return this.runApplyDiscoveredRooms();
+      default:
+        this.log.warn(`Unknown action "${action}"`);
+    }
+  }
+
   /**
    * Run any pending one-shot action toggles, then reset them to false and
    * re-save so they behave like push-buttons. Called from BOTH onConfigure
@@ -825,10 +839,10 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
   }
 
   /** Hit the cloud API with the configured credentials and log what we find. */
-  private async runTestCloudLogin(): Promise<void> {
-    const cloud = this.platformConfig.cloud;
+  private async runTestCloudLogin(cloud = this.platformConfig.cloud): Promise<void> {
     if (!cloud?.email || !cloud?.password) {
       this.log.error('Test cloud login: no cloud.email/cloud.password set.');
+      this.notifyUser('Roomba: enter your iRobot email and password first.', 'warning');
       return;
     }
     try {
@@ -839,18 +853,18 @@ export class RoombaMatterbridgePlatform extends MatterbridgeDynamicPlatform {
       });
       if (robots.length === 0) {
         this.log.warn('Cloud login OK, but the account has no paired robots.');
+        this.notifyUser('Roomba: login works, but this iRobot account has no robots.', 'warning');
         return;
       }
       this.log.info(`Cloud login OK. ${robots.length} robot(s) found:`);
       for (const r of robots) {
         this.log.info(`  - ${r.name}: blid=${r.blid} sku=${r.sku} softwareVer=${r.softwareVer}`);
       }
+      this.notifyUser(`Roomba: login works. Found ${robots.map((r) => r.name).join(', ')}.`, 'success');
     } catch (err) {
-      if (err instanceof RoombaCloudError) {
-        this.log.error(`Cloud login failed (${err.kind}): ${err.message}`);
-      } else {
-        this.log.error(`Cloud login failed: ${err}`);
-      }
+      const reason = err instanceof RoombaCloudError ? `${err.kind}: ${err.message}` : `${err}`;
+      this.log.error(`Cloud login failed (${reason})`);
+      this.notifyUser(`Roomba: iRobot login failed. ${err instanceof Error ? err.message : reason}`, 'error');
     }
   }
 

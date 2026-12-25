@@ -64,14 +64,14 @@ That's it — the rooms appear in your Matter controller with the iRobot app's n
 **Keeping in sync:**
 - **Rename in the iRobot app** → picked up on the next sync, unless you renamed that room in the plugin (your name wins; the iRobot name is shown read-only as *Name in iRobot app*).
 - **Edit the map in the iRobot app** (split/merge/add rooms) → detected the next time the robot runs a clean from the iRobot app with the new map, or when the robot rejects a room clean because its map changed (error 224). New rooms are added, deleted rooms removed, and your edits kept.
-- **Right away:** flip **Refresh rooms from iRobot app now** and Confirm.
+- **Right away:** press **Refresh rooms**.
 
 ### 2b. Without an iRobot account
 
 Roomba keeps room names in the cloud, not on the robot, so without an account the plugin learns room *ids* from the cleans it sees and you supply the names.
 
 1. From the iRobot app (or the robot), clean **one room at a time**. Every room-targeted clean is captured automatically — no setting to turn on — and captures are kept across restarts.
-2. In the plugin config, flip **Save rooms captured from cleans** and Confirm. Each room is added with a placeholder that tells you when it was cleaned:
+2. In the plugin config, press **Save rooms**. Each room is added with a placeholder that tells you when it was cleaned:
    ```
    Room 3 (cleaned alone Dec 19 14:02)
    Room 4 (first seen Dec 19 14:20, with other rooms)
@@ -100,7 +100,7 @@ After this: "Hey Siri, tell Rumi to clean the kitchen" works.
 Robots with several Smart Maps (j7+, j9+, s9+ across floors) get one Matter map per floor, and each room is tagged with its floor's map, so controllers can group rooms by floor.
 
 - **With an iRobot account:** every floor and its rooms are synced automatically, using the map names from the iRobot app.
-- **Without:** capture rooms on each floor (on some firmware you need to pick the map in the iRobot app first), then use **Save rooms captured from cleans**. Floors are named `Map 1`, `Map 2`, … — rename them under Devices → maps.
+- **Without:** capture rooms on each floor (on some firmware you need to pick the map in the iRobot app first), then use **Save rooms**. Floors are named `Map 1`, `Map 2`, … — rename them under Devices → maps.
 
 The config then looks like:
 
@@ -162,10 +162,10 @@ When `Mop` or `Vacuum & Mop` is selected but the robot reports `detectedPad: inv
 ## Troubleshooting
 
 **"The iRobot cloud returned no rooms for this robot."**
-Either the robot has no Smart Map with labelled rooms yet (run a mapping run in the iRobot app and name the rooms), or it's a newer model whose maps live behind a different cloud API the plugin can't read yet. Use **Save rooms captured from cleans** instead — it works on every model.
+Either the robot has no Smart Map with labelled rooms yet (run a mapping run in the iRobot app and name the rooms), or it's a newer model whose maps live behind a different cloud API the plugin can't read yet. Use **Save rooms** instead — it works on every model.
 
 **"Could not read rooms from the iRobot cloud (…)."**
-The existing room config is kept, so nothing breaks. `gigya_invalid_credentials`: check `cloud.email` / `cloud.password` (the plugin tries a wrong password only once per start, so your account won't get locked). `rate_limited`: iRobot is throttling the account; it retries on the next trigger. Anything else: try **Refresh rooms from iRobot app now** later.
+The existing room config is kept, so nothing breaks. `gigya_invalid_credentials`: check `cloud.email` / `cloud.password` (the plugin tries a wrong password only once per start, so your account won't get locked). `rate_limited`: iRobot is throttling the account; it retries on the next trigger. Anything else: try **Refresh rooms** later.
 
 **A room edit didn't show up in Apple Home.**
 Check the log for `Room changes (config edit) pushed to Matter controllers`. If a clean was running it says the change will apply when the clean finishes. If it says to restart, the live update was refused — restart the plugin. Apple Home can take a few seconds to redraw the room list.
@@ -177,7 +177,7 @@ Confirm the plugin is connected (`Connected to Roomba <BLID>` in the log). If ye
 Fine — the plugin hashes non-numeric IDs into stable uint32 areaIds. The hash is deterministic so the same region always gets the same areaId across restarts.
 
 **Cleaning a specific room from Apple Home doesn't actually clean that room.**
-With an iRobot account, flip **Refresh rooms from iRobot app now** — the map may have changed. Without one, re-capture the room — its `regionId` or the device's `pmapId` is probably missing. You'll see a warning at clean time: *"selectAreas referenced Matter areaId(s) [X] that have no regionId in config — falling back to whole-home clean."*
+With an iRobot account, press **Refresh rooms** in the plugin config — the map may have changed. Without one, re-capture the room — its `regionId` or the device's `pmapId` is probably missing. You'll see a warning at clean time: *"selectAreas referenced Matter areaId(s) [X] that have no regionId in config — falling back to whole-home clean."*
 
 **Multi-room clean shows the wrong "currently cleaning" room in Apple Home.**
 Robots don't say which room they are in. The plugin follows the planned order and moves on when the robot drives to another place. Robots that don't report driving use iRobot's time estimate per room, or `roomCleanDurationMinutes` if you set it. Pressing **Skip** in the iRobot app moves on instantly.

@@ -991,9 +991,7 @@ export class RoombaConnection extends EventEmitter {
     this.stopPolling();
     const status = this.getStatus();
     const interval = this.pollingInterval(status);
-    this.refreshTimer = setInterval(() => {
-      this.refreshState();
-    }, interval);
+    this.refreshTimer = setInterval(() => void this.refreshState(), interval);
   }
 
   private stopPolling(): void {
