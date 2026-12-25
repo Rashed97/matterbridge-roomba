@@ -1,9 +1,11 @@
 name: Publish to npm
 
-# Publishes when a version tag is pushed. npm trusts this workflow directly
-# (npmjs.com > package > Settings > Trusted publisher), so there is no token or
-# login. A version with a suffix (1.10.0-beta.1) goes to the `beta` tag, which
-# nobody gets unless they ask for it.
+# Stages a release on npm when a version tag is pushed. It goes live once a
+# maintainer approves it with 2FA: npmjs.com > package > Staged Packages. npm
+# trusts this workflow directly (package settings > Trusted publisher, stage
+# publish only), so there is no token, and nobody can release without approval.
+# A version with a suffix (1.10.0-beta.1) goes to the `beta` tag, which nobody
+# gets unless they ask for it.
 on:
   push:
     tags: ['v*']
@@ -35,11 +37,13 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Check the tag matches package.json
         run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
-      # Trusted publishing needs npm 11.5.1 or later.
+      # Staged publishing needs npm 11.15 or later.
       - run: npm install --global npm@11 matterbridge
       - run: npm ci
       - run: npm link matterbridge
-      # prepublishOnly builds and runs the tests.
+      - run: npm run build
+      - run: npm test
+      - run: test -f dist/module.js
       - run: |
           case "$TAG" in *-*) DIST_TAG=beta ;; *) DIST_TAG=latest ;; esac
-          npm publish --access public --tag "$DIST_TAG"
+          npm stage publish --access public --tag "$DIST_TAG"
